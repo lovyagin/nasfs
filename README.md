@@ -1,19 +1,39 @@
+<p align="center">
+  <a href="https://github.com/lovyagin/nasfs/actions/workflows/ci.yml"><img src="https://github.com/lovyagin/nasfs/actions/workflows/ci.yml/badge.svg" alt="GitHub Actions CI status"></a>
+</p>
 # NASFS
 
-NASFS is a network file storage prototype with a post-quantum, SSH-like
-control-channel negotiation layer and client-side end-to-end file encryption (E2EE).
-The server acts as a "dumb storage" node, having zero knowledge of the file contents.
+<p align="center">
+  <img src="docs/assets/nasfs-mark.svg" width="80" height="80" alt="">
+</p>
 
-Current protocol characteristics:
-- TCP server/client built on `libuv`
-- configurable KEX and control-channel cipher selection
-- configurable authentication: password, PQ public key, or both
-- SSH-like client preference lists with server-side allowlists
-- post-quantum KEX via `liboqs`
-- post-quantum signatures for public-key authentication via `liboqs`
-- encrypted control channel via `libsodium`
-- client-side zero-knowledge file encryption via `libsodium` (XSalsa20-Poly1305 + Argon2id)
-- cryptographic protection against file truncation and block reordering
+<p align="center">Encrypted, versioned file transfers for low-powered NAS devices</p>
+
+[Build](#build) · [Run](#running) · [Client usage](#client-usage) · [Benchmarks](#end-to-end-benchmark)
+
+NASFS is a network storage prototype. The client encrypts files and holds the
+keys. The NAS verifies, stores, and serves the ciphertext.
+
+- **Versioned transfers.** Publish immutable versions with signed manifests,
+  download a specific version or byte range, and resume interrupted uploads and downloads.
+- **End-to-end file encryption.** Choose XSalsa20-Poly1305, XChaCha20-Poly1305, or
+  AES-256-GCM. The client uses Argon2id and verifies file integrity before publishing a download.
+- **Post-quantum key exchange.** NASFS uses libuv for TCP, liboqs for key exchange
+  and public-key login, and libsodium for the XChaCha20-Poly1305 control channel.
+  Login supports a SPAKE2 password, a public-key signature, or both.
+
+**Performance goal.** Outperform SSHFS on a low-powered NAS by reducing
+server-side cryptographic work. The comparison tracks throughput and NAS CPU
+time per GiB on equivalent workloads. OpenSSH SFTP is the transfer baseline
+until NASFS has a filesystem driver.
+
+## Documentation
+
+| Guide | Covers |
+| --- | --- |
+| [Operations](docs/OPERATIONS.md) | Build, configure, run, and troubleshoot NASFS |
+| [Protocol](docs/PROTOCOL.md) | Handshake, authentication, and wire messages |
+| [Versioned transfers](docs/VERSIONED_TRANSFERS.md) | Versions, ranges, checkpoints, ECC, and target NAS benchmarks |
 
 ## Dependencies
 
@@ -25,6 +45,10 @@ Build dependencies:
 - `liboqs`
 - `libsodium`
 - OpenSSL `libcrypto`
+- SQLite ≥ 3.38, with development headers and the `sqlite3` module available via `pkg-config`
+
+The server uses SQLite for the persistent version catalog and upload checkpoints.
+Encrypted file contents are stored in separate containers on disk.
 
 CI and linting also use:
 - `clang-format`
@@ -132,8 +156,8 @@ Default PID file:
 
 The server and client default to TCP port 5252. Set `Port` on the server
 and `NASFS_SERVER_PORT` on the client to use another port. The installed
-config enables public-key login. Password and PAKE login require an explicit,
-nonempty `AuthPassword` and a corresponding `AuthMethods` entry.
+config enables public-key login. Both password methods require a nonempty
+`AuthPassword` and a corresponding entry in `AuthMethods`.
 
 The default server config is installed as:
 
@@ -165,7 +189,7 @@ Important options:
 - `AuthorizedKeysFile`
 - `PubKeyAuthAlgorithms`
 
-Example defaults:
+Example configuration enabling all three login methods
 
 ```text
 ListenAddr 0.0.0.0
@@ -174,7 +198,7 @@ LogFile /usr/local/var/log/nasfs/nasfs-server.log
 PidFile /usr/local/var/run/nasfs/nasfs-server.pid
 KexAlgorithms ML-KEM-512,Kyber512,ML-KEM-768,Kyber768
 CipherAlgorithms xchacha20poly1305
-AuthMethods password,publickey,password+publickey
+AuthMethods password,publickey,password+key
 AuthPassword change-me
 AuthorizedKeysFile /usr/local/etc/nasfs/authorized_keys
 PubKeyAuthAlgorithms ML-DSA-65,ML-DSA-44
@@ -190,7 +214,7 @@ The secure control channel works in an SSH-like way:
 
 At the moment:
 - KEX is negotiable
-- control-channel cipher is negotiable
+- the control channel supports one cipher, `xchacha20poly1305`
 - user authentication method is selectable
 - file payload encryption (E2EE) is fully supported and enabled via client-side keys
 
@@ -200,27 +224,45 @@ NASFS does not use `libssh`. Authentication is implemented in the NASFS
 control protocol after the post-quantum KEX completes and after the control
 channel is encrypted.
 
-Supported methods:
-- `password`
-- `publickey`
-- `password+publickey`
+| Method | How the client authenticates |
+| --- | --- |
+| `password` | Proves knowledge of the shared password through SPAKE2 on Ristretto255. |
+| `publickey` | Signs a session-bound message using a login key listed in `AuthorizedKeysFile`. |
+| `password+key` | Completes SPAKE2 and proves possession of an authorized login key in the same session. The server requires both checks. |
 
-Public-key auth uses post-quantum signature algorithms from `liboqs`. The
-default is `ML-DSA-65`; `Ed25519` is not used because it is not
-post-quantum-resistant.
+The CLI defaults to `password`. Set `NASFS_AUTH_METHOD=publickey` to
+use the installed server configuration. Both password methods use
+`NASFS_AUTH_PASSWORD` on the client and `AuthPassword` on the server.
+Set `NASFS_AUTH_USER` to the login name. It defaults to `user` and can
+be up to 255 bytes for a password method.
+
+After verifying `READY`, the client sends `PAKE_HELLO` and receives
+`PAKE_RESPONSE` for either password method. It sends `AUTH` with the
+proof and, for `password+key`, the signature. A `publickey` client sends
+`AUTH` with its signature immediately after `READY`. File operations
+begin after `AUTH_ACK`. [Protocol](docs/PROTOCOL.md).
+
+The signature methods use algorithms from liboqs. The client defaults to
+`ML-DSA-65`. Set `NASFS_IDENTITY_FILE` to the private login key and use
+`PubKeyAuthAlgorithms` to restrict signature algorithms on the server.
+Server identity and file manifests use separate Ed25519 keys.
 
 Generate a client identity and an `authorized_keys` file:
 
 ```sh
-nasfs_client keygen ~/.nasfs/id_mldsa /usr/local/etc/nasfs/authorized_keys ML-DSA-65
+mkdir -p ~/.nasfs
+nasfs_client keygen ~/.nasfs/id_mldsa ~/.nasfs/id_mldsa.pub ML-DSA-65
 ```
 
 The private key file is written in a NASFS-specific text format and should stay
-client-side. The public file contains lines in this format:
+client-side. Add the public line to the server file named by `AuthorizedKeysFile`.
 
 ```text
 ML-DSA-65 <hex-encoded-public-key>
 ```
+
+The following examples configure login. Set the file encryption and author
+key variables described in [Client usage](#client-usage) before running them.
 
 Password-only client auth:
 
@@ -244,7 +286,7 @@ nasfs_client get remote.bin ./local.bin
 Password plus public key:
 
 ```sh
-NASFS_AUTH_METHOD=password+publickey \
+NASFS_AUTH_METHOD=password+key \
 NASFS_AUTH_USER=alice \
 NASFS_AUTH_PASSWORD='change-me' \
 NASFS_AUTH_SIG_ALGORITHM=ML-DSA-65 \
@@ -301,20 +343,10 @@ sudo systemctl start nasfs
 sudo systemctl status nasfs
 ```
 
-Server staging files and the publication lock live in a private `.nasfs/`
-directory inside `StorageDir`, on the same filesystem as the objects.
-PUT and GET reserve that name and its case variants. At startup, NASFS
-removes abandoned staging files when it can lock the service directory
-exclusively. If another NASFS process is using the same
-directory, cleanup waits for a later startup with no other NASFS process
-running. On NFS mounts detected by Linux or macOS, and where exclusive
-locking is unavailable, startup cleanup is skipped. On detected NFS
-mounts, or if shared locking fails, the server uses `.nasfs/.nasfs-upload.unlocked.*` staging
-names that are excluded from automatic cleanup. Remove abandoned files
-with that prefix only after stopping all servers using the directory.
-If cleanup cannot remove an orphan, the server logs a warning and continues
-serving readable files. Stop all older NASFS processes sharing the directory
-before upgrading.
+For a new store, the server creates `StorageDir/.nasfs-versions/` for the
+SQLite catalog, encrypted containers, and staging files. Keep the store on
+a local filesystem with working SQLite file locks. A server holds an exclusive
+lock on the store while it runs. [Versioned transfers](docs/VERSIONED_TRANSFERS.md).
 
 ### Privileged startup and PUT publication
 
@@ -333,23 +365,20 @@ parent directories under trusted ownership and protected from unprivileged
 writes. Ordinary server startup still accepts the environment variables
 when the paths are absent from the config.
 
-PUT requires a storage directory owned by the server account, with no
-group or other write permission. On macOS it also requires the directory
-to have no extended ACL. NASFS supports replacement on local macOS
-filesystems and on Linux ext2/3/4, XFS, Btrfs, tmpfs, OverlayFS and F2FS.
-It serializes its publishers with `.nasfs/.nasfs-publish.lock` from the destination checks through
-the atomic rename. Replacement requires a regular file owned by the
-server account with owner write permission and effective write access.
-On macOS, a target with an extended ACL is protected from replacement as
-well. Stop all server instances before modifying storage or its permissions
-with external tools, and keep the lock file in place. On other
-filesystems, including NFS, PUT can atomically create a new name using a
-hard link and fails if that name already exists.
+The server checks ownership and permissions when opening the storage directory.
+PUT links the completed container into the version store and commits the
+current version in SQLite. A concurrent PUT that starts from the same parent
+version can fail if another PUT publishes first.
 
 The client and server count each successful socket read toward the idle
 timeout, including reads that contain only part of a frame.
 
 ## Client usage
+
+Every transfer requires a pinned server key, configured login credentials and
+`NASFS_ENCRYPTION_KEY`. The file password must differ from the login
+password. Set `NASFS_AUTHOR_SIGNING_SEED` for uploads or
+`NASFS_AUTHOR_PUBLIC_KEY` for downloads.
 
 Upload:
 
@@ -363,29 +392,14 @@ Download:
 nasfs_client get remote.bin ./local.bin
 ```
 
-Upload and Download with E2E Encryption:
-
-```sh
-NASFS_ENCRYPTION_KEY="super-secret-key" nasfs_client put ./local.bin encrypted_remote.bin
-NASFS_ENCRYPTION_KEY="super-secret-key" nasfs_client get encrypted_remote.bin ./local_decrypted.bin
-```
-
 Keep a backup of `~/.nasfs/master.salt`. The first upload creates the salt.
 `put` and `mput` derive the master key from the file encryption password
 with Argon2id. Leave `NASFS_KDF` unset or set it to `argon2id`. Other
 selections fail before the client connects.
 
-For an existing file, use the original password, salt, and KDF. If an older
-client uploaded the file with `NASFS_KDF=hkdf` or `NASFS_KDF=pbkdf2`, set the
-same value for `get` or `mget`. This also applies to older NASLUKS owner
-slots. The client stops before connecting when it cannot load or save the salt.
-
-For a container written before record lengths were stored, start the server
-with `BlockSize` set to the original upload's `NASFS_BLOCK_SIZE` and use
-the original byte order. Verify the downloaded bytes against a trusted hash,
-then re-upload under a separate name and verify a second download with the
-current server settings before replacing the old object. New containers
-record their block lengths and can be downloaded after a block size change.
+To download a file, use the encryption password and `master.salt` from its
+upload. See the commands for downloading a specific version, requesting a byte
+range, and resuming transfers. [Versioned transfers](docs/VERSIONED_TRANSFERS.md).
 
 Override client-side preference lists:
 
@@ -403,7 +417,7 @@ nasfs_client put ./local.bin remote.bin
 New PUTs generate a random file key and wrap it in one NASLUKS owner slot
 using XChaCha20-Poly1305. The wrapping key comes from the client master key
 and per-file salt. Backup and recovery require the original encryption
-password, client `master.salt`, and `NASFS_KDF`. Keep these on the client.
+password and client `master.salt`. Keep these on the client.
 The login password belongs to a separate authentication flow.
 
 Set `NASFS_AUTHOR_SIGNING_SEED` to a private 32-byte Ed25519 seed on the
@@ -413,17 +427,15 @@ separate key pair from the server identity. PUT and GET verify the manifest
 before publishing. For an exact version, save the 64-digit manifest digest
 reported after PUT and use it as `NASFS_EXPECTED_MANIFEST` for a single GET.
 
-For migration of an unsigned container, explicitly set
-`NASFS_ALLOW_UNSIGNED_READ=1` for the historical GET. Verify the resulting
-plaintext independently, then upload it under a separate name and check
-the new signed download before retiring the old object.
-
 ## Server identity
 
-The server requires `NASFS_SERVER_SIGNING_SEED`, the path to a raw 32-byte
-Ed25519 seed owned by the server process user with mode `0600`. Set the
-variable in the server's process environment, including the service
-environment when using a service manager.
+The server requires two separate raw Ed25519 files. Set `ServerSigningSeed`
+to the absolute path of the server's 32-byte seed, owned by the server account
+with mode `0600`, and `AuthorPublicKey` to the absolute path of the trusted
+author's 32-byte public key. Each configured path takes precedence over its
+environment fallback, `NASFS_SERVER_SIGNING_SEED` or
+`NASFS_AUTHOR_PUBLIC_KEY`. Provision both paths in the service configuration
+when starting through `nasfsctl` with sudo.
 
 Provision a seed and its matching public key using OpenSSL 3:
 
@@ -440,21 +452,21 @@ client over an independently trusted channel. For a server at
 `~/.nasfs/server-192.0.2.10-5252.pub` under the client account. To rotate
 the identity, verify the replacement public key independently and atomically
 replace the endpoint's pin. The CLI reads the pin on each invocation and
-requires a valid signature and key-exchange confirmation before sending AUTH
-or PAKE. Update client and server together. The handshake requires independent
-cryptographic review before release.
+requires a valid signature and key-exchange confirmation before sending login
+frames. Update the client and server together when using password login.
 
 The server requires a readable configuration and a writable configured log
 file. It rejects a second process using the same PID file. `ClientTimeout`
 sets the server's idle session timeout in seconds. Key generation creates
 new destination files, so choose unused paths for a replacement key pair.
 
-After forced process termination, a hidden `.nasfs/.nasfs-upload.*` or
-`.nasfs-download.*` staging file may remain. Confirm that the process that
-owned the file has stopped before removing it. The server rejects staging
-names as remote object names. Root-level staging files from older versions
-can be removed manually after all old server instances have stopped. Start a fresh transfer to recover; an incomplete
-staging file carries no publication result.
+After an interrupted transfer, reuse the checkpoint with `put-resume` or
+`get-resume` if the transfer started with that command. Otherwise start a
+fresh transfer. Checkpoint compatibility across the login update depends on
+the original method. [Versioned transfers](docs/VERSIONED_TRANSFERS.md#возобновление).
+
+A client process that was forcibly stopped may leave a
+`.nasfs-download.*` staging file next to the destination.
 
 If key generation is forcibly stopped between the two publications, the
 private key may exist before its corresponding public file. A retry on
@@ -495,15 +507,18 @@ Test suite contents:
 - config parser unit test
 - auth payload unit test
 - file encryption unit test
+- PAKE unit test
+- ECC unit test (CMake)
 - end-to-end `PUT/GET` integration test
 - end-to-end file encryption integration test
+- service lifecycle integration test
 
 The integration tests validate:
 - server startup
 - secure control-channel negotiation
 - failed authentication rejection
-- password and post-quantum public-key authentication
-- cleartext upload/download integrity
+- each login method and rejection when either required factor fails
+- byte-for-byte recovery of plaintext after encrypted upload and download
 - client-side key derivation (Argon2id)
 - encrypted chunk processing and block substitution protection
 - zero-knowledge encrypted upload/download integrity
@@ -514,8 +529,10 @@ Run `tests/benchmark_e2e.sh` with Bash 4 or later and the CMake binaries in
 `build/`, or set `NASFS_SERVER_BIN` and `NASFS_CLIENT_BIN`. The script creates
 temporary server and author keys, pins its server key, and compares downloaded
 bytes with the input. Each NASFS timing includes Argon2id master-key
-derivation, connection setup, authentication, and transfer. The optional SFTP
+derivation, connection setup, SPAKE2 login, and transfer. The optional SFTP
 comparison requires a trusted SSH host key and working batch authentication.
+The script measures elapsed time and throughput. Acceptance also requires
+measuring NAS CPU time on the target hardware under equivalent workloads.
 
 ## Linting and CI
 
@@ -530,8 +547,8 @@ GitHub Actions currently runs:
 Typical local lint commands:
 
 ```sh
-git ls-files '*.c' '*.h' | xargs clang-format --dry-run --Werror
+git ls-files '*.c' '*.h' ':!vendor/blake3/**' | xargs clang-format --dry-run --Werror
 shellcheck autogen.sh autoclean.sh tests/test_end_to_end.sh
 cmake -S . -B build-lint -G Ninja -DCMAKE_BUILD_TYPE=Release -DNASFS_INSTALL_SYSTEMD=OFF
-git ls-files '*.c' | xargs clang-tidy -p build-lint --quiet --warnings-as-errors='*'
+git ls-files '*.c' ':!vendor/blake3/**' | xargs clang-tidy -p build-lint --quiet --warnings-as-errors='*'
 ```
