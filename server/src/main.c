@@ -1,5 +1,5 @@
 /**
- * @file main.c
+ * @file server/src/main.c
  * @brief Main entry point for the NASFS server daemon.
  *
  * Initializes the configuration, logging, daemonizes if requested, and starts

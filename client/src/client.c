@@ -2,7 +2,7 @@
  * @file client.c
  * @brief NASFS client connection and file transfer operations.
  *
- * Copyright (C) 2025 Nikita Morozov (@NikitosKey)
+ * Copyright (C) 2025 Nikita Morozov (\@NikitosKey)
  *
  * Implements an asynchronous libuv-based client that supports
  * PQC key exchange, and subsequent PUT/GET file operations over an

@@ -2,7 +2,7 @@
  * @file log.h
  * @brief Logging facilities interface for the NASFS server.
  *
- * Copyright (C) 2025 Nikita Morozov (@NikitosKey)
+ * Copyright (C) 2025 Nikita Morozov (\@NikitosKey)
  *
  * This file is part of NASFS server.
  * Defines logging functions and log levels for the server.

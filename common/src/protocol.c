@@ -2,7 +2,7 @@
  * @file protocol.c
  * @brief Implementation of the NASFS binary protocol framing.
  *
- * Copyright (C) 2025 Nikita Morozov (@NikitosKey)
+ * Copyright (C) 2025 Nikita Morozov (\@NikitosKey)
  *
  * This file is part of NASFS common library.
  * Provides the core serialization and deserialization functions for

@@ -2,7 +2,7 @@
  * @file daemon.h
  * @brief Daemonization utilities for the NASFS server.
  *
- * Copyright (C) 2025 Nikita Morozov (@NikitosKey)
+ * Copyright (C) 2025 Nikita Morozov (\@NikitosKey)
  *
  * This file is part of NASFS server.
  * Provides functionality for running the server as a background daemon process.

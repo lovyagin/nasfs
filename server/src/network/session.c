@@ -3,7 +3,7 @@
  * @brief Server-side session management with PQC handshake and encrypted
  * channel.
  *
- * Copyright (C) 2025 Nikita Morozov (@NikitosKey)
+ * Copyright (C) 2025 Nikita Morozov (\@NikitosKey)
  *
  * This file implements the complete lifecycle for a client connection,
  * including the post-quantum key exchange (PQC KEX) handshake,

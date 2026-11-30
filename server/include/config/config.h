@@ -1,7 +1,7 @@
 /**
  * @file config.h
  * @brief Configuration handling interface
- * @copyright Copyright (C) 2025 Nikita Morozov (@NikitosKey)
+ * @copyright Copyright (C) 2025 Nikita Morozov (\@NikitosKey)
  *
  * This file is part of NASFS server.
  * Defines structures and functions for server configuration.

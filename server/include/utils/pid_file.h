@@ -2,7 +2,7 @@
  * @file pid_file.h
  * @brief PID file management interface for the NASFS server daemon.
  *
- * Copyright (C) 2025 Nikita Morozov (@NikitosKey)
+ * Copyright (C) 2025 Nikita Morozov (\@NikitosKey)
  *
  * This file is part of NASFS server.
  * Provides functions for handling process ID files for daemon processes,

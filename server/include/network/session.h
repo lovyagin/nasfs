@@ -2,7 +2,7 @@
  * @file session.h
  * @brief Client session and state management for NASFS server.
  *
- * Copyright (C) 2025 Nikita Morozov (@NikitosKey)
+ * Copyright (C) 2025 Nikita Morozov (\@NikitosKey)
  *
  * This file is part of NASFS server.
  * Defines structures and functions for handling client connections,

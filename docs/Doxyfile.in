@@ -1,0 +1,24 @@
+PROJECT_NAME           = NASFS
+PROJECT_NUMBER         = "@PROJECT_VERSION@"
+OUTPUT_DIRECTORY       = "@docs_output@"
+INPUT                  = README.md CONTRIBUTING.md \
+                         docs/OPERATIONS.md docs/PROTOCOL.md docs/VERSIONED_TRANSFERS.md \
+                         common/include common/src client/include client/src server/include server/src
+FILE_PATTERNS          = *.md *.c *.h
+RECURSIVE              = YES
+STRIP_FROM_PATH        = "@CMAKE_CURRENT_SOURCE_DIR@"
+USE_MDFILE_AS_MAINPAGE = README.md
+MARKDOWN_ID_STYLE      = GITHUB
+OPTIMIZE_OUTPUT_FOR_C  = YES
+EXTRACT_ALL            = YES
+SOURCE_BROWSER         = YES
+GENERATE_HTML          = YES
+# Doxygen 1.18.0 produces invalid alphabetical links in dynamic menus.
+HTML_DYNAMIC_MENUS     = NO
+GENERATE_LATEX         = NO
+WARN_AS_ERROR          = FAIL_ON_WARNINGS
+QUIET                  = YES
+HAVE_DOT               = @NASFS_DOXYGEN_HAVE_DOT@
+DOT_PATH               = "@NASFS_DOXYGEN_DOT_PATH@"
+MERMAID_RENDER_MODE    = CLIENT_SIDE
+MERMAID_JS_URL         = https://cdn.jsdelivr.net/npm/mermaid@11.12.2/dist/mermaid.esm.min.mjs

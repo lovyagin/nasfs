@@ -2,7 +2,7 @@
  * @file signal_handler.h
  * @brief Signal handling utilities for the NASFS server.
  *
- * Copyright (C) 2025 Nikita Morozov (@NikitosKey)
+ * Copyright (C) 2025 Nikita Morozov (\@NikitosKey)
  *
  * This file is part of NASFS server.
  * Defines signal handling functions and global state for clean shutdown.

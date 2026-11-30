@@ -1,5 +1,16 @@
 cmake_minimum_required(VERSION 3.16)
-project(nasfs VERSION 0.1.0 LANGUAGES C)
+option(NASFS_DOCS_ONLY "Configure only the Doxygen documentation" OFF)
+if(NASFS_DOCS_ONLY)
+  set(nasfs_languages NONE)
+else()
+  set(nasfs_languages C)
+endif()
+project(nasfs VERSION 0.1.0 LANGUAGES ${nasfs_languages})
+
+if(NASFS_DOCS_ONLY)
+  include(docs/Docs.cmake)
+  return()
+endif()
 
 include(GNUInstallDirs)
 
