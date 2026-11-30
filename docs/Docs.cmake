@@ -12,6 +12,7 @@ if(NASFS_DOCS_GRAPHVIZ)
   set(NASFS_DOXYGEN_HAVE_DOT YES)
 endif()
 
+get_filename_component(docs_source "${CMAKE_CURRENT_SOURCE_DIR}" REALPATH)
 set(docs_output "${CMAKE_CURRENT_BINARY_DIR}/docs")
 set(docs_html "${docs_output}/html")
 configure_file(docs/Doxyfile.in "${docs_output}/Doxyfile" @ONLY)
@@ -23,7 +24,7 @@ add_custom_target(docs
   COMMAND "${CMAKE_COMMAND}" -E copy docs/assets/nasfs-mark.svg
           "${docs_html}/docs/assets/nasfs-mark.svg"
   COMMAND "${Python3_EXECUTABLE}" docs/check-html.py "${docs_html}"
-  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  WORKING_DIRECTORY "${docs_source}"
   COMMENT "Generate and check NASFS documentation"
   VERBATIM
 )

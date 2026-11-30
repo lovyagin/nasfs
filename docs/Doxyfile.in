@@ -6,7 +6,7 @@ INPUT                  = README.md CONTRIBUTING.md \
                          common/include common/src client/include client/src server/include server/src
 FILE_PATTERNS          = *.md *.c *.h
 RECURSIVE              = YES
-STRIP_FROM_PATH        = "@CMAKE_CURRENT_SOURCE_DIR@"
+STRIP_FROM_PATH        = "@docs_source@"
 USE_MDFILE_AS_MAINPAGE = README.md
 MARKDOWN_ID_STYLE      = GITHUB
 OPTIMIZE_OUTPUT_FOR_C  = YES
