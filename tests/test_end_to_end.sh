@@ -141,7 +141,7 @@ PidFile $LOG_DIR/server.pid
 StorageDir $STORAGE_DIR
 KexAlgorithms ML-KEM-512,Kyber512,ML-KEM-768,Kyber768
 CipherAlgorithms xchacha20poly1305
-AuthMethods password,publickey,password+publickey,pake
+AuthMethods password,publickey,password+key
 AuthPassword e2e-password
 AuthorizedKeysFile $AUTHORIZED_KEYS
 PubKeyAuthAlgorithms ML-DSA-65,ML-DSA-44
@@ -209,14 +209,38 @@ printf "${GREEN}%s${NC}\n" "      GET successful. Integrity verified."
 
 printf "${YELLOW}%s${NC}\n" "      Testing auth/KEX matrix..."
 if ! run_client "$LOG_DIR/client_both_auth.log" "ML-KEM-512" \
-    "password+publickey" "e2e-password" "$CLIENT_KEY" "ML-DSA-65" \
+    "password+key" "e2e-password" "$CLIENT_KEY" "ML-DSA-65" \
     get "$REMOTE_NAME" "$TEST_DIR/test_file_both_auth.bin"; then
-    printf "${RED}%s${NC}\n" "FAIL: password+publickey authentication failed."
+    printf "${RED}%s${NC}\n" "FAIL: password+key authentication failed."
     cat "$LOG_DIR/client_both_auth.log"
     exit 1
 fi
 verify_download_hash "$INPUT_HASH" "$TEST_DIR/test_file_both_auth.bin"
-printf "${GREEN}%s${NC}\n" "      password+publickey auth verified."
+printf "${GREEN}%s${NC}\n" "      password+key auth verified."
+
+UNAUTHORIZED_KEY="$TEST_DIR/unauthorized.key"
+"$CLIENT_BIN" keygen "$UNAUTHORIZED_KEY" "$TEST_DIR/unauthorized.pub" ML-DSA-65 \
+    > "$LOG_DIR/keygen_unauthorized.log" 2>&1
+combined_output="$TEST_DIR/combined_auth_rejected.bin"
+expect_client_failure "$LOG_DIR/client_both_auth_wrong_password.log" "Authentication failed" \
+    "ML-KEM-512" "password+key" "wrong-password" "$CLIENT_KEY" "ML-DSA-65" \
+    get "$REMOTE_NAME" "$combined_output"
+expect_client_failure "$LOG_DIR/client_both_auth_unauthorized_key.log" "Authentication failed" \
+    "ML-KEM-512" "password+key" "e2e-password" "$UNAUTHORIZED_KEY" "ML-DSA-65" \
+    get "$REMOTE_NAME" "$combined_output"
+expect_client_failure "$LOG_DIR/client_both_auth_missing_password.log" "NASFS_AUTH_PASSWORD required" \
+    "ML-KEM-512" "password+key" "" "$CLIENT_KEY" "ML-DSA-65" \
+    get "$REMOTE_NAME" "$combined_output"
+expect_client_failure "$LOG_DIR/client_both_auth_missing_key.log" "NASFS_IDENTITY_FILE is required" \
+    "ML-KEM-512" "password+key" "e2e-password" "" "ML-DSA-65" \
+    get "$REMOTE_NAME" "$combined_output"
+for retired_method in pake password+publickey; do
+    expect_client_failure "$LOG_DIR/client_retired_$retired_method.log" "Invalid NASFS_AUTH_METHOD" \
+        "ML-KEM-512" "$retired_method" "e2e-password" "$CLIENT_KEY" "ML-DSA-65" \
+        get "$REMOTE_NAME" "$combined_output"
+done
+test ! -e "$combined_output"
+
 
 expect_client_failure "$LOG_DIR/client_wrong_identity_algorithm.log" \
     "Failed to load identity file" \
@@ -388,23 +412,23 @@ if compgen -G "$STORAGE_DIR/.nasfs-versions/.attempt.*" > /dev/null; then
     exit 1
 fi
 
-# Verify PAKE and successful batches across independent CLI invocations.
+# Verify password authentication and successful batches across independent CLI invocations.
 mkdir "$TEST_DIR/batch-input" "$TEST_DIR/batch-output"
 cp "$TEST_INPUT" "$TEST_DIR/batch-input/batch_a.bin"
 printf 'Second batch member\n' > "$TEST_DIR/batch-input/batch_b.bin"
-run_client "$LOG_DIR/client_pake_mput.log" "ML-KEM-512" "pake" \
+run_client "$LOG_DIR/client_password_mput.log" "ML-KEM-512" "password" \
     "e2e-password" "" "ML-DSA-65" mput "$TEST_DIR/batch-input/batch_a.bin" \
     "$TEST_DIR/batch-input/batch_b.bin"
 (
     CLIENT_BIN="$(cd "$(dirname "$CLIENT_BIN")" && pwd)/$(basename "$CLIENT_BIN")"
     cd "$TEST_DIR/batch-output"
-    run_client "$LOG_DIR/client_pake_mget.log" "ML-KEM-512" "pake" \
+    run_client "$LOG_DIR/client_password_mget.log" "ML-KEM-512" "password" \
         "e2e-password" "" "ML-DSA-65" mget batch_a.bin batch_b.bin
 )
 cmp "$TEST_DIR/batch-input/batch_a.bin" "$TEST_DIR/batch-output/batch_a.bin"
 cmp "$TEST_DIR/batch-input/batch_b.bin" "$TEST_DIR/batch-output/batch_b.bin"
 
-# Leaving AuthPassword unset or clearing it disables password and PAKE.
+# Leaving AuthPassword unset or clearing it disables both password methods.
 for setting in omitted empty; do
     kill -TERM "$SERVER_PID"
     wait "$SERVER_PID"
@@ -423,6 +447,21 @@ for setting in omitted empty; do
         "$CLIENT_KEY" "ML-DSA-65" get "$REMOTE_NAME" "$TEST_OUTPUT"
     verify_download_hash "$INPUT_HASH" "$TEST_OUTPUT"
 done
+
+# A configured password cannot enable a method outside AuthMethods.
+kill -TERM "$SERVER_PID"
+wait "$SERVER_PID"
+SERVER_PID=
+rm "$LOG_DIR/server.log"
+sed 's/^AuthMethods .*/AuthMethods publickey/' "$TEST_DIR/test_server.conf" \
+    > "$TEST_DIR/key-only.conf"
+start_integration_server "$TEST_DIR/key-only.conf"
+for disabled_method in password password+key; do
+    expect_client_failure "$LOG_DIR/client_disabled_$disabled_method.log" "Authentication failed" \
+        "ML-KEM-512" "$disabled_method" "e2e-password" "$CLIENT_KEY" "ML-DSA-65" \
+        get "$REMOTE_NAME" "$combined_output"
+done
+test ! -e "$combined_output"
 
 printf "${YELLOW}%s${NC}\n" "=============================================="
 printf "${GREEN}%s${NC}\n" "    SUCCESS: All tests passed!               "

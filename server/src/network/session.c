@@ -93,16 +93,6 @@ static void session_on_read(uv_stream_t* stream, ssize_t nread,
                             const uv_buf_t* buf);
 static void session_dispatch_frame(client_session_t* session,
                                    nasfs_frame_t* frame);
-static int method_requires_password(const char* method) {
-  return strcmp(method, NASFS_AUTH_METHOD_PASSWORD) == 0 ||
-         strcmp(method, NASFS_AUTH_METHOD_PASSWORD_PUBLICKEY) == 0;
-}
-
-static int method_requires_publickey(const char* method) {
-  return strcmp(method, NASFS_AUTH_METHOD_PUBLICKEY) == 0 ||
-         strcmp(method, NASFS_AUTH_METHOD_PASSWORD_PUBLICKEY) == 0;
-}
-
 static int authorized_key_matches(const char* path, const char* alg,
                                   const uint8_t* public_key,
                                   size_t public_key_len) {
@@ -171,6 +161,7 @@ static int verify_publickey_auth(client_session_t* session,
 
   sig = OQS_SIG_new(auth->sig_algorithm);
   if (!sig || auth->public_key_len != sig->length_public_key ||
+      auth->signature_len > sig->length_signature ||
       !nasfs_auth_keys_fit(auth->sig_algorithm, sig->length_public_key,
                            sig->length_secret_key) ||
       !authorized_key_matches(global_config.authorized_keys_file,
@@ -188,6 +179,7 @@ static int verify_publickey_auth(client_session_t* session,
   if (message) {
     ok = OQS_SIG_verify(sig, message, message_len, auth->signature,
                         auth->signature_len, auth->public_key) == OQS_SUCCESS;
+    sodium_memzero(message, message_len);
     free(message);
   }
 
@@ -195,102 +187,78 @@ static int verify_publickey_auth(client_session_t* session,
   return ok;
 }
 
-static uint8_t server_auth_password_hash[32];
-static int server_auth_password_hash_initialized = 0;
-static pthread_mutex_t server_auth_lock = PTHREAD_MUTEX_INITIALIZER;
+static int handle_pake_hello(client_session_t* session,
+                             const nasfs_frame_t* frame) {
+  if (session->pake_method[0] ||
+      frame->payload_len < 2 + NASFS_PAKE_POINTBYTES ||
+      !global_config.auth_password || !*global_config.auth_password)
+    return -1;
+
+  size_t method_len = frame->payload[0];
+  size_t user_len = frame->payload[1];
+  if (method_len == 0 || method_len > NASFS_AUTH_METHOD_MAX || user_len == 0 ||
+      frame->payload_len != 2 + method_len + user_len + NASFS_PAKE_POINTBYTES ||
+      memchr(frame->payload + 2, 0, method_len + user_len))
+    return -1;
+
+  memcpy(session->pake_method, frame->payload + 2, method_len);
+  memcpy(session->pake_username, frame->payload + 2 + method_len, user_len);
+  if (!nasfs_auth_requires_password(session->pake_method) ||
+      !nasfs_handshake_offer_contains(global_config.auth_methods,
+                                      session->pake_method))
+    return -1;
+
+  const uint8_t* client_share = frame->payload + 2 + method_len + user_len;
+  uint8_t server_share[NASFS_PAKE_POINTBYTES];
+  uint8_t w[NASFS_PAKE_SCALARBYTES];
+  uint8_t y[NASFS_PAKE_SCALARBYTES];
+  uint8_t key[NASFS_PAKE_KEYBYTES];
+  crypto_core_ristretto255_scalar_random(y);
+  int failed =
+      pake_derive_scalar(global_config.auth_password, w) != 0 ||
+      pake_server_compute_share(w, y, server_share) != 0 ||
+      pake_server_derive_key(w, y, client_share, key) != 0 ||
+      pake_client_proof(session->pake_expected_proof, key, session->pake_method,
+                        session->pake_username, session->auth_context,
+                        client_share, server_share) != 0;
+  sodium_memzero(w, sizeof(w));
+  sodium_memzero(y, sizeof(y));
+  sodium_memzero(key, sizeof(key));
+  if (failed) return -1;
+
+  session_send_frame(session, NASFS_CMD_PAKE_RESPONSE, server_share,
+                     sizeof(server_share), 1);
+  return 0;
+}
 
 static int verify_auth_payload(client_session_t* session,
                                const nasfs_auth_payload_t* auth) {
-  if (!auth || !auth->method || !auth->username ||
-      !nasfs_handshake_offer_contains(global_config.auth_methods,
-                                      auth->method)) {
+  if (!nasfs_handshake_offer_contains(global_config.auth_methods, auth->method))
+    return 0;
+
+  int password = nasfs_auth_requires_password(auth->method);
+  int publickey = nasfs_auth_requires_publickey(auth->method);
+  if (password) {
+    if (strcmp(session->pake_method, auth->method) != 0 ||
+        strcmp(session->pake_username, auth->username) != 0 ||
+        auth->pake_proof_len != sizeof(session->pake_expected_proof) ||
+        sodium_memcmp(auth->pake_proof, session->pake_expected_proof,
+                      sizeof(session->pake_expected_proof)) != 0)
+      return 0;
+  } else if (session->pake_method[0] || auth->pake_proof_len) {
     return 0;
   }
 
-  if (method_requires_password(auth->method)) {
-    if (!auth->password || !global_config.auth_password) {
-      return 0;
-    }
+  if (publickey) return verify_publickey_auth(session, auth);
+  return password && !auth->sig_algorithm && !auth->public_key &&
+         !auth->signature;
+}
 
-    pthread_mutex_lock(&server_auth_lock);
-    if (!server_auth_password_hash_initialized) {
-      uint8_t auth_salt[crypto_pwhash_SALTBYTES];
-      // Static domain salt for authentication (same as client)
-      memset(auth_salt, 0x55, sizeof(auth_salt));
-
-      if (crypto_pwhash(
-              server_auth_password_hash, sizeof(server_auth_password_hash),
-              global_config.auth_password, strlen(global_config.auth_password),
-              auth_salt, crypto_pwhash_OPSLIMIT_INTERACTIVE,
-              crypto_pwhash_MEMLIMIT_INTERACTIVE,
-              crypto_pwhash_ALG_ARGON2ID13) != 0) {
-        pthread_mutex_unlock(&server_auth_lock);
-        return 0;
-      }
-      server_auth_password_hash_initialized = 1;
-    }
-    pthread_mutex_unlock(&server_auth_lock);
-
-    // Compute the session-bound fast and secure proof: BLAKE2b(shared_secret,
-    // key=server_auth_password_hash)
-    uint8_t expected_proof[32];
-    if (crypto_generichash(expected_proof, sizeof(expected_proof),
-                           session->auth_context, sizeof(session->auth_context),
-                           server_auth_password_hash,
-                           sizeof(server_auth_password_hash)) != 0) {
-      return 0;
-    }
-    char* expected_hex =
-        nasfs_hex_encode(expected_proof, sizeof(expected_proof));
-    if (!expected_hex) {
-      return 0;
-    }
-    if (strlen(auth->password) != 64) {
-      free(expected_hex);
-      return 0;
-    }
-    int rc = sodium_memcmp(auth->password, expected_hex, 64);
-    free(expected_hex);
-    if (rc != 0) {
-      return 0;
-    }
-  }
-
-  if (method_requires_publickey(auth->method) &&
-      !verify_publickey_auth(session, auth)) {
-    return 0;
-  }
-
-  if (strcmp(auth->method, NASFS_AUTH_METHOD_PAKE) == 0) {
-    if (!session->pake_hello_received || !auth->password) {
-      return 0;
-    }
-    /* proof = BLAKE2b(K_pake || "client") sent as hex */
-    uint8_t K[32];
-    if (pake_server_derive_key(session->pake_w, session->pake_y,
-                               session->pake_X, K) != 0) {
-      return 0;
-    }
-    uint8_t expected_proof[32];
-    const uint8_t tag[] = "client";
-    if (crypto_generichash(expected_proof, sizeof(expected_proof), K, sizeof(K),
-                           tag, sizeof(tag) - 1) != 0) {
-      return 0;
-    }
-    char* expected_hex =
-        nasfs_hex_encode(expected_proof, sizeof(expected_proof));
-    if (!expected_hex) return 0;
-    if (strlen(auth->password) != 64) {
-      free(expected_hex);
-      return 0;
-    }
-    int rc = sodium_memcmp(auth->password, expected_hex, 64);
-    free(expected_hex);
-    return rc == 0;
-  }
-
-  return method_requires_password(auth->method) ||
-         method_requires_publickey(auth->method);
+static void reject_auth(client_session_t* session) {
+  static const uint8_t error[] = "Authentication failed";
+  log_all(LOG_WARNING, "Client authentication failed.");
+  session_send_frame(session, NASFS_CMD_ERROR, error, sizeof(error) - 1, 1);
+  session_close((uv_handle_t*)&session->handle);
 }
 
 /**
@@ -409,6 +377,8 @@ void session_close(uv_handle_t* handle) {
   if (!session || session->state == SESSION_STATE_ERROR) return;
 
   session->state = SESSION_STATE_ERROR;
+  sodium_memzero(session->pake_expected_proof,
+                 sizeof(session->pake_expected_proof));
   log_all(LOG_INFO, "Closing session for client.");
   uv_close(handle, on_session_handle_closed);
   session_finish_close(session);
@@ -689,66 +659,13 @@ static void session_dispatch_frame(client_session_t* session,
   }
 
   switch (plain_frame.type) {
-    case NASFS_CMD_PAKE_HELLO: {
-      /* Payload: [u8 ulen][username][X(32)] */
-      if (session->state != SESSION_STATE_AUTHENTICATING ||
-          session->pake_hello_received ||
-          plain_frame.payload_len < 2 + crypto_core_ristretto255_BYTES) {
-        session_send_frame(session, NASFS_CMD_ERROR,
-                           (const uint8_t*)"Bad PAKE_HELLO", 14, 1);
+    case NASFS_CMD_PAKE_HELLO:
+      if (session->state != SESSION_STATE_AUTHENTICATING) {
         session_close((uv_handle_t*)&session->handle);
-        break;
+      } else if (handle_pake_hello(session, &plain_frame) != 0) {
+        reject_auth(session);
       }
-      if (!nasfs_handshake_offer_contains(global_config.auth_methods,
-                                          NASFS_AUTH_METHOD_PAKE)) {
-        session_send_frame(session, NASFS_CMD_ERROR,
-                           (const uint8_t*)"PAKE not enabled", 16, 1);
-        session_close((uv_handle_t*)&session->handle);
-        break;
-      }
-      uint8_t ulen = plain_frame.payload[0];
-      if (1 + ulen + (size_t)crypto_core_ristretto255_BYTES !=
-          plain_frame.payload_len) {
-        session_send_frame(session, NASFS_CMD_ERROR,
-                           (const uint8_t*)"Bad PAKE_HELLO", 14, 1);
-        session_close((uv_handle_t*)&session->handle);
-        break;
-      }
-      memcpy(session->pake_X, plain_frame.payload + 1 + ulen,
-             crypto_core_ristretto255_BYTES);
-
-      if (!global_config.auth_password) {
-        session_send_frame(session, NASFS_CMD_ERROR,
-                           (const uint8_t*)"No PAKE password configured", 27,
-                           1);
-        session_close((uv_handle_t*)&session->handle);
-        break;
-      }
-      if (pake_derive_scalar(global_config.auth_password, session->pake_w) !=
-          0) {
-        session_send_frame(session, NASFS_CMD_ERROR,
-                           (const uint8_t*)"PAKE internal error", 19, 1);
-        session_close((uv_handle_t*)&session->handle);
-        break;
-      }
-      /* Generate ephemeral scalar y and compute server share Y */
-      randombytes_buf(session->pake_y, sizeof(session->pake_y));
-      /* Clamp to valid scalar range */
-      session->pake_y[0] &= 248u;
-      session->pake_y[31] &= 63u;
-      session->pake_y[31] |= 64u;
-
-      uint8_t Y[crypto_core_ristretto255_BYTES];
-      if (pake_server_compute_share(session->pake_w, session->pake_y, Y) != 0) {
-        session_send_frame(session, NASFS_CMD_ERROR,
-                           (const uint8_t*)"PAKE internal error", 19, 1);
-        session_close((uv_handle_t*)&session->handle);
-        break;
-      }
-      session->pake_hello_received = 1;
-      session_send_frame(session, NASFS_CMD_PAKE_RESPONSE, Y, sizeof(Y), 1);
       break;
-    }
 
     case NASFS_CMD_AUTH: {
       if (session->state != SESSION_STATE_AUTHENTICATING) {
@@ -760,14 +677,13 @@ static void session_dispatch_frame(client_session_t* session,
       if (nasfs_auth_unpack(plain_frame.payload, plain_frame.payload_len,
                             &auth) != 0 ||
           !verify_auth_payload(session, &auth)) {
-        log_all(LOG_WARNING, "Client authentication failed.");
         nasfs_auth_payload_free(&auth);
-        session_send_frame(session, NASFS_CMD_ERROR,
-                           (const uint8_t*)"Authentication failed", 21, 1);
-        session_close((uv_handle_t*)&session->handle);
+        reject_auth(session);
         break;
       }
 
+      sodium_memzero(session->pake_expected_proof,
+                     sizeof(session->pake_expected_proof));
       log_authenticated_client(&auth);
       crypto_generichash_state scope;
       crypto_generichash_init(&scope, NULL, 0, 32);
@@ -775,7 +691,7 @@ static void session_dispatch_frame(client_session_t* session,
                                 strlen(auth.method) + 1);
       crypto_generichash_update(&scope, (const uint8_t*)auth.username,
                                 strlen(auth.username) + 1);
-      if (auth.public_key_len > 0)
+      if (nasfs_auth_requires_publickey(auth.method))
         crypto_generichash_update(&scope, auth.public_key, auth.public_key_len);
       crypto_generichash_final(&scope, session->files.access.scope, 32);
       session->files.access.subject = auth.username;
@@ -804,7 +720,11 @@ static void session_dispatch_frame(client_session_t* session,
       break;
   }
 
-  if (decrypted_payload) free(decrypted_payload);
+  if (decrypted_payload) {
+    if (plain_frame.type == NASFS_CMD_AUTH)
+      sodium_memzero(decrypted_payload, plain_frame.payload_len);
+    free(decrypted_payload);
+  }
 }
 
 static void on_socket_write_done(uv_write_t* req, int status) {
@@ -933,10 +853,6 @@ void session_on_new_connection(uv_stream_t* server, int status) {
 
   session->state = SESSION_STATE_NEW;
   session->files.active_fd = -1;
-  session->pake_hello_received = 0;
-  memset(session->pake_y, 0, sizeof(session->pake_y));
-  memset(session->pake_X, 0, sizeof(session->pake_X));
-  memset(session->pake_w, 0, sizeof(session->pake_w));
 
   if (uv_tcp_init(server->loop, &session->handle) != 0) {
     free(session);

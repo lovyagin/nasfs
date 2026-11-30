@@ -105,6 +105,7 @@ StorageDir $STORAGE_DIR
 VersionRetentionSeconds 0
 KexAlgorithms ML-KEM-512
 CipherAlgorithms xchacha20poly1305
+# Each client connection authenticates with SPAKE2.
 AuthMethods password
 AuthPassword nasfs
 BlockSize $block_size

@@ -7,9 +7,40 @@
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <sodium.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "pake.h"
+
+int nasfs_auth_requires_password(const char* method) {
+  return strcmp(method, NASFS_AUTH_METHOD_PASSWORD) == 0 ||
+         strcmp(method, NASFS_AUTH_METHOD_PASSWORD_KEY) == 0;
+}
+
+int nasfs_auth_requires_publickey(const char* method) {
+  return strcmp(method, NASFS_AUTH_METHOD_PUBLICKEY) == 0 ||
+         strcmp(method, NASFS_AUTH_METHOD_PASSWORD_KEY) == 0;
+}
+
+int nasfs_auth_methods_valid(const char* methods) {
+  while (1) {
+    methods += strspn(methods, " \t\r\v\f");
+    const char* end = methods + strcspn(methods, ",");
+    size_t len = (size_t)(end - methods);
+    while (len && isspace((unsigned char)methods[len - 1])) len--;
+    if (len == 0 || len > NASFS_AUTH_METHOD_MAX) return 0;
+    char method[NASFS_AUTH_METHOD_MAX + 1];
+    memcpy(method, methods, len);
+    method[len] = '\0';
+    if (!nasfs_auth_requires_password(method) &&
+        !nasfs_auth_requires_publickey(method))
+      return 0;
+    if (!*end) return 1;
+    methods = end + 1;
+  }
+}
 
 int nasfs_auth_keys_fit(const char* algorithm, size_t public_len,
                         size_t secret_len) {
@@ -110,8 +141,8 @@ uint8_t* nasfs_auth_pack(const nasfs_auth_payload_t* auth, size_t* out_size) {
   lengths[0] = strlen(auth->method);
   fields[1] = (const uint8_t*)auth->username;
   lengths[1] = strlen(auth->username);
-  fields[2] = (const uint8_t*)auth->password;
-  lengths[2] = auth->password ? strlen(auth->password) : 0;
+  fields[2] = auth->pake_proof;
+  lengths[2] = auth->pake_proof_len;
   fields[3] = (const uint8_t*)auth->sig_algorithm;
   lengths[3] = auth->sig_algorithm ? strlen(auth->sig_algorithm) : 0;
   fields[4] = auth->public_key;
@@ -120,8 +151,9 @@ uint8_t* nasfs_auth_pack(const nasfs_auth_payload_t* auth, size_t* out_size) {
   lengths[5] = auth->signature_len;
 
   for (i = 0; i < 6; i++) {
-    if (lengths[i] > UINT32_MAX ||
-        total_size > SIZE_MAX - sizeof(uint32_t) - lengths[i]) {
+    if (lengths[i] > UINT32_MAX || (lengths[i] && !fields[i]) ||
+        total_size > SIZE_MAX - sizeof(uint32_t) ||
+        lengths[i] > SIZE_MAX - total_size - sizeof(uint32_t)) {
       return NULL;
     }
     total_size += sizeof(uint32_t) + lengths[i];
@@ -158,15 +190,24 @@ int nasfs_auth_unpack(const uint8_t* payload, size_t payload_len,
   if (read_field(payload, payload_len, &offset, &field, &field_len) != 0)
     goto fail;
   auth->method = (char*)field;
+  if (!field || field_len > NASFS_AUTH_METHOD_MAX ||
+      memchr(field, 0, field_len))
+    goto fail;
   if (read_field(payload, payload_len, &offset, &field, &field_len) != 0)
     goto fail;
   auth->username = (char*)field;
+  if (!field || memchr(field, 0, field_len)) goto fail;
   if (read_field(payload, payload_len, &offset, &field, &field_len) != 0)
     goto fail;
-  auth->password = (char*)field;
+  auth->pake_proof = field;
+  auth->pake_proof_len = field_len;
+  if (field_len && field_len != NASFS_PAKE_KEYBYTES) goto fail;
   if (read_field(payload, payload_len, &offset, &field, &field_len) != 0)
     goto fail;
   auth->sig_algorithm = (char*)field;
+  if (field &&
+      (field_len > NASFS_AUTH_ALGORITHM_MAX || memchr(field, 0, field_len)))
+    goto fail;
   if (read_field(payload, payload_len, &offset, &field, &field_len) != 0)
     goto fail;
   auth->public_key = field;
@@ -176,7 +217,8 @@ int nasfs_auth_unpack(const uint8_t* payload, size_t payload_len,
   auth->signature = field;
   auth->signature_len = field_len;
 
-  if (offset != payload_len || !auth->method || !auth->username) {
+  if (offset != payload_len ||
+      auth->public_key_len > NASFS_AUTH_PUBLIC_KEY_MAX) {
     goto fail;
   }
 
@@ -193,7 +235,10 @@ void nasfs_auth_payload_free(nasfs_auth_payload_t* auth) {
   }
   free(auth->method);
   free(auth->username);
-  free(auth->password);
+  if (auth->pake_proof) {
+    sodium_memzero(auth->pake_proof, auth->pake_proof_len);
+    free(auth->pake_proof);
+  }
   free(auth->sig_algorithm);
   free(auth->public_key);
   free(auth->signature);

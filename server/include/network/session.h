@@ -13,12 +13,12 @@
 #define NASFS_SESSION_H
 
 #include <oqs/oqs.h>
-#include <pthread.h>
 #include <sodium.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <uv.h>
 
+#include "auth.h"
 #include "crypto_engine.h"
 #include "file_service.h"
 #include "pake.h"
@@ -73,11 +73,10 @@ struct client_session {
   int read_paused;   /**< Receive stopped at the pending filesystem limit. */
   int handle_closed; /**< TCP close callback has run. */
 
-  /* PAKE (SPAKE2) auth state — valid only during pake auth handshake. */
-  uint8_t pake_y[32]; /**< Server ephemeral scalar y. */
-  uint8_t pake_X[32]; /**< Client share X received in CMD_PAKE_HELLO. */
-  uint8_t pake_w[32]; /**< Password scalar w derived from server password. */
-  int pake_hello_received; /**< Set when CMD_PAKE_HELLO has been processed. */
+  /* Bound to PAKE_HELLO until the next AUTH or session close. */
+  char pake_method[NASFS_AUTH_METHOD_MAX + 1];
+  char pake_username[NASFS_AUTH_USERNAME_MAX + 1];
+  uint8_t pake_expected_proof[NASFS_PAKE_KEYBYTES];
 };
 
 /**

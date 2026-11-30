@@ -75,4 +75,10 @@ int pake_client_derive_key(const uint8_t* w, const uint8_t* x, const uint8_t* Y,
 int pake_server_derive_key(const uint8_t* w, const uint8_t* y, const uint8_t* X,
                            uint8_t* out_key);
 
+/* Client proof bound to the method, username, channel and both public shares.
+ */
+int pake_client_proof(uint8_t* out, const uint8_t* key, const char* method,
+                      const char* username, const uint8_t* auth_context,
+                      const uint8_t* client_share, const uint8_t* server_share);
+
 #endif /* NASFS_PAKE_H */

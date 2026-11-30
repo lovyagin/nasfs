@@ -39,7 +39,7 @@ static int write_test_config(char* path, size_t path_len) {
   fprintf(file, "StorageDir \"/srv/NAS # Files\" # comment\n");
   fprintf(file, "KexAlgorithms Kyber512,ML-KEM-512\n");
   fprintf(file, "CipherAlgorithms xchacha20poly1305\n");
-  fprintf(file, "AuthMethods password+publickey\n");
+  fprintf(file, "AuthMethods password+key\n");
   fprintf(file, "AuthorizedKeysFile /srv/nasfs/authorized_keys\n");
   fprintf(file, "PubKeyAuthAlgorithms ML-DSA-65\n");
   fputs("AuthPassword ", file);
@@ -67,7 +67,7 @@ int main(void) {
       strcmp(config.storage_dir, "/srv/NAS # Files") != 0 ||
       strcmp(config.kex_algorithms, "Kyber512,ML-KEM-512") != 0 ||
       strcmp(config.cipher_algorithms, "xchacha20poly1305") != 0 ||
-      strcmp(config.auth_methods, "password+publickey") != 0 ||
+      strcmp(config.auth_methods, "password+key") != 0 ||
       !config.auth_password ||
       strspn(config.auth_password, "x") != FULL_PASSWORD_LENGTH ||
       strlen(config.auth_password) != FULL_PASSWORD_LENGTH ||
@@ -80,6 +80,27 @@ int main(void) {
   }
 
   free_config(&config);
+  const char* retired_methods[] = {"pake", "password+publickey"};
+  for (size_t i = 0; i < sizeof(retired_methods) / sizeof(retired_methods[0]);
+       i++) {
+    FILE* file = fopen(path, "w");
+    if (!file) {
+      unlink(path);
+      return 1;
+    }
+    fprintf(file, "AuthMethods password,%s\n", retired_methods[i]);
+    if (fclose(file) != 0) {
+      unlink(path);
+      return 1;
+    }
+    int accepted = load_config(path, &config) == 0;
+    free_config(&config);
+    if (accepted) {
+      fprintf(stderr, "accepted retired auth method: %s\n", retired_methods[i]);
+      unlink(path);
+      return 1;
+    }
+  }
   unlink(path);
   return 0;
 }

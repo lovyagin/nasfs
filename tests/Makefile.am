@@ -14,6 +14,7 @@ test_handshake_LDADD = $(top_builddir)/common/libnasfs_common.a $(SODIUM_LIBS) $
 test_config_SOURCES = \
 	test_config.c \
 	$(top_srcdir)/server/src/config/config.c
+test_config_LDADD = $(top_builddir)/common/libnasfs_common.a $(SODIUM_LIBS)
 
 test_auth_SOURCES = test_auth.c
 test_auth_LDADD = $(top_builddir)/common/libnasfs_common.a $(SODIUM_LIBS) $(OQS_LIBS) $(OPENSSL_LIBS)

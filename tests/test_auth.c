@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "auth.h"
+#include "pake.h"
 
 static int test_password_payload_round_trip(void) {
   nasfs_auth_payload_t input = {0};
@@ -23,7 +24,9 @@ static int test_password_payload_round_trip(void) {
 
   input.method = NASFS_AUTH_METHOD_PASSWORD;
   input.username = "alice";
-  input.password = "secret";
+  uint8_t proof[NASFS_PAKE_KEYBYTES] = {0x00, 0x01, 0xff};
+  input.pake_proof = proof;
+  input.pake_proof_len = sizeof(proof);
 
   packed = nasfs_auth_pack(&input, &packed_len);
   if (!packed || packed_len == 0) {
@@ -36,7 +39,8 @@ static int test_password_payload_round_trip(void) {
 
   rc = strcmp(output.method, NASFS_AUTH_METHOD_PASSWORD) == 0 &&
                strcmp(output.username, "alice") == 0 &&
-               strcmp(output.password, "secret") == 0 &&
+               output.pake_proof_len == sizeof(proof) &&
+               memcmp(output.pake_proof, proof, sizeof(proof)) == 0 &&
                !output.sig_algorithm && !output.public_key &&
                output.public_key_len == 0 && !output.signature &&
                output.signature_len == 0
@@ -120,9 +124,8 @@ static int test_auth_message_shape(void) {
   size_t message_len = 0;
   int rc;
 
-  message =
-      nasfs_auth_build_message(NASFS_AUTH_METHOD_PASSWORD_PUBLICKEY, "carol",
-                               secret, sizeof(secret), &message_len);
+  message = nasfs_auth_build_message(NASFS_AUTH_METHOD_PASSWORD_KEY, "carol",
+                                     secret, sizeof(secret), &message_len);
   rc = message && message_len > sizeof(secret) &&
                memcmp(message + message_len - sizeof(secret), secret,
                       sizeof(secret)) == 0

@@ -137,6 +137,7 @@ target_link_libraries(test_handshake PRIVATE nasfs_common)
 add_executable(test_config tests/test_config.c server/src/config/config.c)
 target_include_directories(test_config PRIVATE server/include common/include)
 target_compile_options(test_config PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(test_config PRIVATE nasfs_common)
 
 add_executable(test_auth tests/test_auth.c)
 target_include_directories(test_auth PRIVATE common/include)

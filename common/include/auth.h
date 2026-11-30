@@ -12,8 +12,13 @@
 
 #define NASFS_AUTH_METHOD_PASSWORD "password"
 #define NASFS_AUTH_METHOD_PUBLICKEY "publickey"
-#define NASFS_AUTH_METHOD_PASSWORD_PUBLICKEY "password+publickey"
-#define NASFS_AUTH_METHOD_PAKE "pake"
+#define NASFS_AUTH_METHOD_PASSWORD_KEY "password+key"
+#define NASFS_AUTH_METHOD_MAX (sizeof(NASFS_AUTH_METHOD_PASSWORD_KEY) - 1)
+#define NASFS_AUTH_USERNAME_MAX 255
+
+int nasfs_auth_requires_password(const char* method);
+int nasfs_auth_requires_publickey(const char* method);
+int nasfs_auth_methods_valid(const char* methods);
 #define NASFS_AUTH_DEFAULT_SIG_ALGORITHM "ML-DSA-65"
 #define NASFS_AUTH_ALGORITHM_MAX 127
 #define NASFS_AUTH_PUBLIC_KEY_MAX 4096
@@ -28,7 +33,8 @@ int nasfs_auth_read_line(FILE* file, char* line, size_t capacity);
 typedef struct {
   char* method;
   char* username;
-  char* password;
+  uint8_t* pake_proof;
+  size_t pake_proof_len;
   char* sig_algorithm;
   uint8_t* public_key;
   size_t public_key_len;

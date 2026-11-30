@@ -7,7 +7,10 @@
 #include "pake.h"
 
 #include <sodium.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include "auth.h"
 
 // Static string seeds for deterministic public generators M and N
 #define SPAKE2_SEED_M \
@@ -42,6 +45,7 @@ int pake_derive_scalar(const char* password, uint8_t* out_w) {
 
   // 2. Reduce the 64-byte hash to a valid scalar mod L (order of Ristretto255)
   crypto_core_ristretto255_scalar_reduce(out_w, hash);
+  sodium_memzero(hash, sizeof(hash));
   return 0;
 }
 
@@ -128,7 +132,10 @@ int pake_client_derive_key(const uint8_t* w, const uint8_t* x, const uint8_t* Y,
   }
 
   // 4. Hash shared point K to derive final 32-byte symmetric session key
-  return crypto_generichash(out_key, 32, K, sizeof(K), NULL, 0) == 0 ? 0 : -1;
+  int rc =
+      crypto_generichash(out_key, NASFS_PAKE_KEYBYTES, K, sizeof(K), NULL, 0);
+  sodium_memzero(K, sizeof(K));
+  return rc;
 }
 
 int pake_server_derive_key(const uint8_t* w, const uint8_t* y, const uint8_t* X,
@@ -160,5 +167,29 @@ int pake_server_derive_key(const uint8_t* w, const uint8_t* y, const uint8_t* X,
   }
 
   // 4. Hash shared point K to derive final 32-byte symmetric session key
-  return crypto_generichash(out_key, 32, K, sizeof(K), NULL, 0) == 0 ? 0 : -1;
+  int rc =
+      crypto_generichash(out_key, NASFS_PAKE_KEYBYTES, K, sizeof(K), NULL, 0);
+  sodium_memzero(K, sizeof(K));
+  return rc;
+}
+
+int pake_client_proof(uint8_t* out, const uint8_t* key, const char* method,
+                      const char* username, const uint8_t* auth_context,
+                      const uint8_t* client_share,
+                      const uint8_t* server_share) {
+  uint8_t context[NASFS_PAKE_KEYBYTES + 2 * NASFS_PAKE_POINTBYTES];
+  memcpy(context, auth_context, NASFS_PAKE_KEYBYTES);
+  memcpy(context + NASFS_PAKE_KEYBYTES, client_share, NASFS_PAKE_POINTBYTES);
+  memcpy(context + NASFS_PAKE_KEYBYTES + NASFS_PAKE_POINTBYTES, server_share,
+         NASFS_PAKE_POINTBYTES);
+  size_t length;
+  uint8_t* message = nasfs_auth_build_message(method, username, context,
+                                              sizeof(context), &length);
+  sodium_memzero(context, sizeof(context));
+  if (!message) return -1;
+  int rc = crypto_generichash(out, NASFS_PAKE_KEYBYTES, message, length, key,
+                              NASFS_PAKE_KEYBYTES);
+  sodium_memzero(message, length);
+  free(message);
+  return rc;
 }

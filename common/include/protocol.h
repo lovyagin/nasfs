@@ -52,7 +52,7 @@ typedef enum {
   NASFS_CMD_GET_BLOCK_META =
       0x19, /**< S->C: Metadata for the next get block (encrypted). */
   NASFS_CMD_PAKE_HELLO =
-      0x1A, /**< C->S: SPAKE2 client share [u8 ulen][username][X(32)]. */
+      0x1A, /**< C->S: SPAKE2 [u8 mlen][u8 ulen][method][username][X(32)]. */
   NASFS_CMD_PAKE_RESPONSE = 0x1B, /**< S->C: SPAKE2 server share [Y(32)]. */
 
   NASFS_CMD_PUT_RESULT = 0x1C, /**< S->C: Final PUT status, one byte. */

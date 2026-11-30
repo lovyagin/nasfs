@@ -92,7 +92,7 @@ def relay(source, target, stop_at, reached, stop, observed, corrupt, occurrence,
 def interrupt_transfer(client, args, upstream_port, direction, command, sig,
                        server_pid=None, corrupt=False, occurrence=1, cwd=None,
                        before_forward=None, on_pause=None, forbid=(),
-                       wait_for_remote_close=False, auth_method=None,
+                       wait_for_remote_close=False,
                        slow_frame_seconds=0, stall_partial=False, accepted_codes=None):
     observed = []
     reached = threading.Event()
@@ -104,8 +104,6 @@ def interrupt_transfer(client, args, upstream_port, direction, command, sig,
         listener.settimeout(10)
         relay_port = listener.getsockname()[1]
         env = dict(os.environ, NASFS_SERVER_PORT=str(relay_port))
-        if auth_method is not None:
-            env["NASFS_AUTH_METHOD"] = auth_method
         trust = Path(env["HOME"]) / ".nasfs"
         shutil.copy(trust / f"server-127.0.0.1-{upstream_port}.pub",
                         trust / f"server-127.0.0.1-{relay_port}.pub")
@@ -449,10 +447,6 @@ def main():
         interrupt_transfer(client, get, upstream_port, direction, command, None,
                            forbid=(AUTH, PAKE_HELLO, PUT_REQ, GET_REQ))
         assert not destination.exists()
-    interrupt_transfer(client, get, upstream_port, "get", AUTH_ACK, None,
-                       forbid=(PUT_REQ, GET_REQ))
-    assert not destination.exists()
-
     for direction, command in (
         ("put", PAKE_HELLO), ("get", PAKE_RESPONSE),
         ("put", AUTH), ("get", AUTH_ACK),
@@ -461,7 +455,7 @@ def main():
         if command in (PAKE_HELLO, PAKE_RESPONSE):
             forbid += (AUTH,)
         interrupt_transfer(client, get, upstream_port, direction, command, None,
-                           forbid=forbid, auth_method="pake")
+                           forbid=forbid)
         assert not destination.exists()
 
     for cmd, expected in (

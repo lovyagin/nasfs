@@ -100,6 +100,7 @@ PidFile $BENCH_ROOT/server.pid
 StorageDir $STORAGE_DIR
 KexAlgorithms ML-KEM-512
 CipherAlgorithms xchacha20poly1305
+# Each client connection authenticates with SPAKE2.
 AuthMethods password
 AuthPassword nasfs
 BlockSize 65536

@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "auth.h"
 #include "config/config.h"
 #include "defaults.h"
 
@@ -129,6 +130,14 @@ int load_config(const char* filename, server_config_t* config) {
       return -1;
     }
     if (!key) continue;
+
+    if (strcmp(key, "AuthMethods") == 0 &&
+        (!value || !nasfs_auth_methods_valid(value))) {
+      fprintf(stderr, "Invalid AuthMethods on configuration line %zu\n",
+              line_number);
+      fclose(file);
+      return -1;
+    }
 
     if (!value) {
       if (strcmp(key, "AuthPassword") == 0) {
@@ -323,7 +332,9 @@ void set_defaults(server_config_t* config) {
   config->storage_dir = strdup(".");
   config->kex_algorithms = strdup("ML-KEM-512,Kyber512,ML-KEM-768,Kyber768");
   config->cipher_algorithms = strdup("xchacha20poly1305");
-  config->auth_methods = strdup("password,publickey,password+publickey");
+  config->auth_methods =
+      strdup(NASFS_AUTH_METHOD_PASSWORD "," NASFS_AUTH_METHOD_PUBLICKEY
+                                        "," NASFS_AUTH_METHOD_PASSWORD_KEY);
   config->auth_password = NULL;
   config->authorized_keys_file = strdup("/usr/local/etc/nasfs/authorized_keys");
   config->pubkey_auth_algorithms = strdup("ML-DSA-65,ML-DSA-44");
