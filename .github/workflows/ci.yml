@@ -2,13 +2,56 @@ name: CI
 
 on:
   push:
+    branches: [main, develop]
   pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      full: ${{ steps.classify.outputs.full }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify the change
+        id: classify
+        run: python3 .github/scripts/classify-changes.py
+
+  docs:
+    name: Documentation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Doxygen 1.18.0
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0.linux.bin.tar.gz \
+            -o "$RUNNER_TEMP/doxygen.tar.gz"
+          echo "14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90  $RUNNER_TEMP/doxygen.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/doxygen.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/doxygen-1.18.0/bin" >> "$GITHUB_PATH"
+      - name: Build and check HTML
+        run: |
+          cmake -S . -B build-docs -DNASFS_DOCS_ONLY=ON
+          cmake --build build-docs --target docs
+      - name: Upload Pages artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: build-docs/docs/html
+
   lint:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-24.04
     env:
       LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
@@ -40,6 +83,8 @@ jobs:
           shellcheck -x tests/test_end_to_end.sh tests/test_file_encryption.sh tests/test_lifecycle.sh tests/test_systemd.sh
 
   autotools:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-24.04
     env:
       LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
@@ -71,6 +116,8 @@ jobs:
           test ! -e "$PWD/install-root/usr/local/lib/systemd/system/nasfs.service"
 
   cmake:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-24.04
     env:
       LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
@@ -104,6 +151,8 @@ jobs:
           test -f "$PWD/install-root/lib/systemd/system/nasfs.service"
 
   sanitizers:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-24.04
     env:
       LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
@@ -129,3 +178,52 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:check_initialization_order=1:strict_init_order=1
           UBSAN_OPTIONS: print_stacktrace=1
         run: ctest --test-dir build-sanitize --output-on-failure
+
+  status:
+    name: CI status
+    if: always()
+    needs: [changes, docs, lint, autotools, cmake, sanitizers]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the expected job outcomes
+        env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          FULL_CI: ${{ needs.changes.outputs.full }}
+          DOCUMENTATION: ${{ needs.docs.result }}
+          LINT: ${{ needs.lint.result }}
+          AUTOTOOLS: ${{ needs.autotools.result }}
+          CMAKE: ${{ needs.cmake.result }}
+          SANITIZERS: ${{ needs.sanitizers.result }}
+        run: |
+          if [[ "$CLASSIFICATION" != success || "$DOCUMENTATION" != success ]]; then
+            echo "Classification: $CLASSIFICATION. Documentation: $DOCUMENTATION."
+            exit 1
+          fi
+          case "$FULL_CI" in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *) echo "Missing or invalid classification."; exit 1 ;;
+          esac
+          if [[ "$LINT" != "$expected" || "$AUTOTOOLS" != "$expected" ||
+                "$CMAKE" != "$expected" || "$SANITIZERS" != "$expected" ]]; then
+            echo "Expected $expected. lint=$LINT autotools=$AUTOTOOLS cmake=$CMAKE sanitizers=$SANITIZERS."
+            exit 1
+          fi
+
+  deploy:
+    name: Deploy to Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [docs, status]
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages
+    steps:
+      - name: Deploy verified HTML
+        id: deployment
+        uses: actions/deploy-pages@v4

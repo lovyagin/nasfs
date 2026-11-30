@@ -228,7 +228,13 @@ Ed25519-файлы содержат ровно 32 сырых байта. `nasfs_
 | `benchmark`, `nasfs_optimizer` | Локальные измерения примитивов и компонентов |
 | `tests/benchmark_e2e.sh`, `tests/benchmark_blocksize.sh`, `tests/benchmark_iops.sh` | Передачи целиком, влияние размера блока и серий мелких файлов. SFTP зависит от доступной доверенной SSH-сессии |
 
-[GitHub Actions](https://github.com/lovyagin/nasfs/actions/workflows/ci.yml) запускает lint, Autotools, CMake и ASan/UBSan на Ubuntu.
+Workflow `CI` проверяет HTML и внутренние ссылки на PR в `main` и `develop`,
+а также на push в обе ветки. Эти PR и push в `develop` дополнительно запускают
+lint, Autotools, CMake и ASan/UBSan при изменениях кода, сборки или CI.
+На PR итоговый статус называется `CI status`. Push в `main` публикует
+проверенный HTML на Pages. Push в рабочую ветку обходится без автозапуска
+CI. Ручной запуск workflow выполняет все проверки.
+[GitHub Actions](https://github.com/lovyagin/nasfs/actions/workflows/ci.yml).
 
 При чтении замеров учитывай настройки бенчмарка. Таймер end-to-end NASFS включает запуск CLI, Argon2id, соединение, аутентификацию и перенос. Скрипт проверяет данные GET. Команды для локального запуска приведены ниже.
 
