@@ -1,3 +1,7 @@
+/** @file nasfs_client.h
+ * Synchronous client API for authenticated batches and versioned transfers.
+ */
+
 #ifndef NASFS_CLIENT_H
 #define NASFS_CLIENT_H
 
@@ -25,11 +29,14 @@ typedef struct {
   const char* local_path;
   const char* remote_name;
   int create_only;
-  /* An exact GET may select a byte range. UINT64_MAX reads through EOF. */
+  /** Exact GET selector, or NULL to resolve the current version by name. */
   const nasfs_client_version_t* version;
+  /** Byte offset for an exact GET. */
   uint64_t offset;
+  /** Byte count for an exact GET, or UINT64_MAX through EOF. */
   uint64_t length;
-  const char* checkpoint; /* Optional local journal for resumable transfers. */
+  /** Optional local journal for PUT or a full exact GET. */
+  const char* checkpoint;
 } nasfs_client_request_t;
 
 typedef enum {
@@ -60,6 +67,11 @@ typedef enum {
   NASFS_CLIENT_COMPLETED
 } nasfs_client_event_t;
 
+/**
+ * Batch notification on the calling thread. Operation events carry a
+ * zero-based request index and a NULL message. INFO and ERROR carry a
+ * message borrowed for the callback and use zero for index and bytes.
+ */
 typedef void (*nasfs_client_notify_fn)(void* data, nasfs_client_event_t event,
                                        size_t index, uint64_t bytes,
                                        const char* message);
@@ -85,17 +97,29 @@ typedef struct {
   const uint8_t* expected_digest;
   int watch_signals;
   nasfs_client_notify_fn notify;
+  /** Optional poll on the calling thread. Return nonzero to cancel. */
   int (*should_cancel)(void* data);
   void* callback_data;
 } nasfs_client_options_t;
 
-/*
- * Execute a homogeneous batch in one authenticated connection. The function
- * owns its event loop, drains pending requests before returning, and stops at
- * the first failure. Options, requests, and callback data are borrowed for
- * the call. Callbacks run on the calling thread. Message pointers are only
- * valid for the callback. COMPLETED is sent after the result has been stored.
- * Return 0 for full success, 1 for failure, or 128 + signal with watch_signals.
+/**
+ * Execute a homogeneous batch in one authenticated connection.
+ *
+ * The call owns its event loop and drains outstanding requests and callbacks
+ * before returning. It stops at the first failure. With a valid result array
+ * and count, each result starts as NASFS_CLIENT_NOT_STARTED. A COMPLETED
+ * notification follows storage of the corresponding successful result.
+ * A NASFS_CLIENT_PUT_UNKNOWN outcome means publication could have committed
+ * before the connection lost its response.
+ *
+ * @param options Connection, credentials, and callbacks, borrowed for the
+ *                call along with all referenced data.
+ * @param requests Array of @p count requests of the same operation, borrowed
+ *                 for the call along with all referenced data.
+ * @param results Caller-owned writable array of @p count entries.
+ * @param count Batch size from 1 through NASFS_MAX_BATCH.
+ * @return 0 for full success, 1 for failure or cooperative cancellation, or
+ *         128 plus the caught signal number when signal watching is enabled.
  */
 int nasfs_client_run(const nasfs_client_options_t* options,
                      const nasfs_client_request_t* requests,
