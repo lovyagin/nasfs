@@ -29,7 +29,7 @@ import sys
 
 parent = Path(sys.argv[1])
 for shift in range(2):
-    (parent / str(shift)).write_bytes(bytes((i + shift) % 251 for i in range(8227)))
+    (parent / str(shift)).write_bytes(bytes((i + shift) % 251 for i in range(12323)))
 PYTHON
 
 start_integration_server "$config"

@@ -10,7 +10,7 @@ ACLOCAL_AMFLAGS = -I m4
 EXTRA_DIST = README.md CONTRIBUTING.md LICENSE CMakeLists.txt autogen.sh autoclean.sh \
     AGENTS.md ANALYSIS.md REFACTOR_PLAN.md .clangd \
     docs/ARCHITECTURE.md docs/AUDIT.md docs/DOXYGEN.md docs/OPERATIONS.md \
-    docs/PROTOCOL.md docs/TRANSFERS.md docs/VERSIONED_TRANSFERS.md \
+    docs/PROTOCOL.md docs/READ_CACHE.md docs/TRANSFERS.md docs/VERSIONED_TRANSFERS.md \
     docs/history/ANALYSIS.md docs/history/AUDIT.md docs/history/REFACTOR_PLAN.md \
     docs/Docs.cmake docs/Doxyfile.in docs/DoxygenHeader.html docs/version-switcher.css \
     docs/check-html.py docs/link-repository-files.py docs/assets/nasfs-mark.svg \
