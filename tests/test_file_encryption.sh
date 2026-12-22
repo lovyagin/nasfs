@@ -68,6 +68,13 @@ if [[ $(uname -s) == Linux ]]; then
     grep -Fq 'PUT: Write failed: short write' "$LOG_DIR/server.log"
     "$CLIENT_BIN" get crash.bin "$TEST_ROOT/short-write-output"
     cmp "$TEST_ROOT/crash-source" "$TEST_ROOT/short-write-output"
+
+    stop_integration_server
+    cp "$config" "$TEST_ROOT/preparation.conf"
+    printf 'ClientTimeout 1\nMaxConn 1\n' >> "$TEST_ROOT/preparation.conf"
+    start_integration_server "$TEST_ROOT/preparation.conf"
+    python3 -B "$ROOT_DIR/tests/test_versioned_transfers.py" "$CLIENT_BIN" \
+        slow-preparation "$preload"
 fi
 
 # A deliberately small logical quota blocks publication.

@@ -42,6 +42,47 @@ def put(source, name, **env):
     return match[1].decode()
 
 
+if sys.argv[2:3] == ["slow-preparation"]:
+    source = ROOT / "first.bin"
+    replacement = ROOT / "second.bin"
+    for name in ("slow-preparation", "parent-changed"):
+        put(source, name)
+        journal = ROOT / f"{name}.journal"
+        gate = ROOT / f"{name}.gate"
+        marker = ROOT / f"{name}.entered"
+        env = dict(os.environ, LD_PRELOAD=sys.argv[3],
+                   NASFS_TEST_BLOCK_FSYNC=".nasfs-download.",
+                   NASFS_TEST_FSYNC_GATE=str(gate), NASFS_TEST_FSYNC_MARKER=str(marker))
+        with subprocess.Popen(
+            [CLIENT, "put-resume", str(journal), str(source), name],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as process:
+            try:
+                deadline = time.monotonic() + 8
+                while not marker.exists():
+                    assert process.poll() is None, process.communicate()
+                    assert time.monotonic() < deadline, "upload journal fsync was not reached"
+                    time.sleep(0.02)
+                if name == "parent-changed":
+                    # MaxConn=1 also verifies that the RESOLVE connection was freed.
+                    version = put(replacement, name)
+                time.sleep(2.2)  # Server ClientTimeout is one second.
+            finally:
+                gate.touch()
+            stdout, stderr = process.communicate(timeout=10)
+        output = ROOT / f"{name}.output"
+        if name == "parent-changed":
+            assert process.returncode == 1 and b"version conflict" in stderr, (stdout, stderr)
+            assert resolve(name)[1] == version
+            run("get", name, output)
+            assert output.read_bytes() == replacement.read_bytes()
+        else:
+            assert process.returncode == 0, (stdout, stderr)
+            run("get", name, output)
+            assert output.read_bytes() == source.read_bytes()
+    sys.exit(0)
+
+
 if len(sys.argv) > 2 and sys.argv[2] == "crash-checkpoint":
     journal = ROOT / "crash.checkpoint"
     source = ROOT / "crash-source"
@@ -62,7 +103,7 @@ if len(sys.argv) > 2 and sys.argv[2] == "crash-checkpoint":
     interrupt_transfer(CLIENT, ["put-resume", str(journal), str(source), "crash.bin"],
                        PORT, "put", PUT_DATA, signal.SIGKILL,
                        int(os.environ["NASFS_VERSION_TEST_SERVER_PID"]),
-                       occurrence=4, on_pause=await_checkpoint)
+                       occurrence=4, on_pause=await_checkpoint, reconnect=True)
     assert not list(ROOT.glob(".nasfs-client.*/.nasfs-download.*"))
     sys.exit(0)
 
@@ -169,7 +210,7 @@ def competing_resume():
     assert b"Upload attempt unavailable" in wrong_owner.stderr
 
 interrupt_transfer(CLIENT, resumable_args, PORT, "put", PUT_DATA, signal.SIGTERM,
-                   occurrence=5, on_pause=competing_resume)
+                   occurrence=5, on_pause=competing_resume, reconnect=True)
 assert journal.stat().st_mode & 0o077 == 0
 deadline = time.monotonic() + 5
 while True:

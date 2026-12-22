@@ -129,6 +129,12 @@ typedef struct {
 
   /* Connection and loop state */
   uv_loop_t* loop;
+  uv_tcp_t sockets[2];
+  uv_tcp_t* socket;
+  uv_connect_t connect_request;
+  struct sockaddr_in destination;
+  int preparing_upload;
+  int resume_after_auth;
 
   uint8_t* client_recv_buffer;
   size_t client_recv_length;
@@ -210,6 +216,7 @@ static void send_put_req(uv_stream_t* stream);
 static void send_get_req(uv_stream_t* stream);
 static void start_next_operation(uv_stream_t* stream);
 static int begin_upload_journal(nasfs_client_t* client, const char* path);
+static void connect_to_server(nasfs_client_t* client);
 
 static int read_master_salt(int dir, uint8_t salt[crypto_pwhash_SALTBYTES]) {
   int fd = openat(dir, "master.salt", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
@@ -1692,6 +1699,30 @@ static int verify_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
   return publish_download(client);
 }
 
+static void prepare_disconnected_upload(uv_handle_t* handle) {
+  nasfs_client_t* client = handle->data;
+  if (!uv_is_closing((uv_handle_t*)client->socket))
+    send_put_req((uv_stream_t*)client->socket);
+}
+
+static void disconnect_for_upload(uv_stream_t* stream) {
+  nasfs_client_t* client = stream->data;
+  uv_tcp_t* next =
+      &client->sockets[client->socket == &client->sockets[0] ? 1 : 0];
+  int rc = uv_tcp_init(client->loop, next);
+  if (rc < 0) {
+    close_connection((uv_handle_t*)stream);
+    return;
+  }
+  next->data = client;
+  client->socket = next;
+  client->idle_timer.data = next;
+  if (client->interrupt_watcher.data) client->interrupt_watcher.data = next;
+  if (client->terminate_watcher.data) client->terminate_watcher.data = next;
+  client->preparing_upload = 1;
+  uv_close((uv_handle_t*)stream, prepare_disconnected_upload);
+}
+
 static void start_resolved_operation(uv_stream_t* stream,
                                      const nasfs_frame_t* frame) {
   nasfs_client_t* client = stream->data;
@@ -1727,7 +1758,10 @@ static void start_resolved_operation(uv_stream_t* stream,
            sizeof(transfer->header.id));
     memcpy(transfer->header.parent, transfer->version.digest,
            sizeof(transfer->header.parent));
-    send_put_req(stream);
+    if (transfer->checkpoint)
+      disconnect_for_upload(stream);
+    else
+      send_put_req(stream);
     return;
   }
   if (frame->payload_len == 0) {
@@ -1885,7 +1919,8 @@ static void on_client_timeout(uv_timer_t* timer) {
     close_connection(timer->data);
     return;
   }
-  if (uv_now(timer->loop) - client->last_activity >= 30000) {
+  if (!client->preparing_upload &&
+      uv_now(timer->loop) - client->last_activity >= 30000) {
     client_message(client, NASFS_CLIENT_ERROR, "Connection idle timeout\n");
     close_connection(timer->data);
   }
@@ -2056,7 +2091,16 @@ static void on_local_read(uv_fs_t* req) {
         close_connection((uv_handle_t*)stream);
         goto cleanup;
       }
-      send_resume_request(stream);
+      client->preparing_upload = 0;
+      client->resume_after_auth = 1;
+      client->client_recv_length = 0;
+      client->is_secure = 0;
+      client->auth_state = AUTH_NOT_STARTED;
+      free(client->negotiated_kex_algorithm);
+      free(client->negotiated_cipher_algorithm);
+      client->negotiated_kex_algorithm = NULL;
+      client->negotiated_cipher_algorithm = NULL;
+      connect_to_server(client);
     } else {
       send_command(stream, NASFS_CMD_PUT_DONE, proof, sizeof(proof), 1);
     }
@@ -2375,7 +2419,12 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
                 break;
               }
               client->auth_state = AUTH_COMPLETE;
-              start_next_operation(stream);
+              if (client->resume_after_auth) {
+                client->resume_after_auth = 0;
+                send_resume_request(stream);
+              } else {
+                start_next_operation(stream);
+              }
               break;
             case NASFS_CMD_PUT_ACK:
               if (transfer->current_op != NASFS_CLIENT_PUT ||
@@ -2583,6 +2632,21 @@ static void on_connect(uv_connect_t* req, int status) {
   }
 }
 
+static void connect_to_server(nasfs_client_t* client) {
+  client->last_activity = uv_now(client->loop);
+  int rc =
+      uv_tcp_connect(&client->connect_request, client->socket,
+                     (const struct sockaddr*)&client->destination, on_connect);
+  if (rc < 0) {
+    client_message(client, NASFS_CLIENT_ERROR,
+                   "Connection submission failed: %s\n", uv_strerror(rc));
+    close_connection((uv_handle_t*)client->socket);
+  } else {
+    client_message(client, NASFS_CLIENT_INFO, "Connecting to %s:%d...\n",
+                   client->options->ip, client->options->port);
+  }
+}
+
 int nasfs_client_run(const nasfs_client_options_t* options,
                      const nasfs_client_request_t* requests,
                      nasfs_client_result_t* output, size_t count) {
@@ -2711,8 +2775,8 @@ int nasfs_client_run(const nasfs_client_options_t* options,
   int rc = uv_loop_init(&event_loop);
   if (rc < 0) goto cleanup;
   client->loop = &event_loop;
-  uv_tcp_t socket;
-  rc = uv_tcp_init(client->loop, &socket);
+  client->socket = &client->sockets[0];
+  rc = uv_tcp_init(client->loop, client->socket);
   if (rc < 0) {
     client_message(client, NASFS_CLIENT_ERROR,
                    "TCP initialization failed: %s\n", uv_strerror(rc));
@@ -2720,44 +2784,38 @@ int nasfs_client_run(const nasfs_client_options_t* options,
     goto cleanup;
   }
 
-  socket.data = client;
+  client->socket->data = client;
   if (options->watch_signals) {
     rc = uv_signal_init(client->loop, &client->interrupt_watcher);
     if (rc == 0) {
-      client->interrupt_watcher.data = &socket;
+      client->interrupt_watcher.data = client->socket;
       rc =
           uv_signal_start(&client->interrupt_watcher, on_client_signal, SIGINT);
     }
     if (rc == 0) rc = uv_signal_init(client->loop, &client->terminate_watcher);
     if (rc == 0) {
-      client->terminate_watcher.data = &socket;
+      client->terminate_watcher.data = client->socket;
       rc = uv_signal_start(&client->terminate_watcher, on_client_signal,
                            SIGTERM);
     }
   }
   if (rc == 0) rc = uv_timer_init(client->loop, &client->idle_timer);
   if (rc == 0) {
-    client->idle_timer.data = &socket;
+    client->idle_timer.data = client->socket;
     client->last_activity = uv_now(client->loop);
     rc = uv_timer_start(&client->idle_timer, on_client_timeout, 100, 100);
   }
 
-  struct sockaddr_in dest;
   if (rc == 0)
-    rc = uv_ip4_addr(client->options->ip, client->options->port, &dest);
-  if (rc == 0 && load_server_key(client, &dest) < 0) rc = UV_EACCES;
-  uv_connect_t connect_req;
-  if (rc == 0) {
-    rc = uv_tcp_connect(&connect_req, &socket, (const struct sockaddr*)&dest,
-                        on_connect);
-  }
+    rc = uv_ip4_addr(options->ip, options->port, &client->destination);
+  if (rc == 0 && load_server_key(client, &client->destination) < 0)
+    rc = UV_EACCES;
   if (rc < 0) {
-    client_message(client, NASFS_CLIENT_ERROR,
-                   "Connection submission failed: %s\n", uv_strerror(rc));
-    close_connection((uv_handle_t*)&socket);
+    client_message(client, NASFS_CLIENT_ERROR, "Connection setup failed: %s\n",
+                   uv_strerror(rc));
+    close_connection((uv_handle_t*)client->socket);
   } else {
-    client_message(client, NASFS_CLIENT_INFO, "Connecting to %s:%d...\n",
-                   client->options->ip, client->options->port);
+    connect_to_server(client);
   }
 
   /* An accepted fs request may outlive TCP close and still reference socket. */
