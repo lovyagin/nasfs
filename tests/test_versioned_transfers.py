@@ -124,8 +124,22 @@ if sys.argv[2:3] == ["checkpoint-backpressure"]:
 if sys.argv[2:3] == ["slow-preparation"]:
     source = ROOT / "first.bin"
     replacement = ROOT / "second.bin"
+    server_log = ROOT / "logs" / "server.log"
+
+    def disconnected():
+        return server_log.read_text().count("Closing session for client.")
+
+    def await_disconnect(previous):
+        deadline = time.monotonic() + 0.8
+        while disconnected() <= previous:
+            assert time.monotonic() < deadline, "server did not observe the released connection"
+            time.sleep(0.01)
+
     for name in ("slow-preparation", "parent-changed"):
+        previous = disconnected()
         put(source, name)
+        await_disconnect(previous)
+        previous = disconnected()
         journal = ROOT / f"{name}.journal"
         gate = ROOT / f"{name}.gate"
         marker = ROOT / f"{name}.entered"
@@ -138,8 +152,8 @@ if sys.argv[2:3] == ["slow-preparation"]:
         ) as process:
             try:
                 wait_for_fsync(marker, process)
+                await_disconnect(previous)
                 if name == "parent-changed":
-                    # MaxConn=1 also verifies that the RESOLVE connection was freed.
                     version = put(replacement, name)
                 time.sleep(2.2)  # Server ClientTimeout is one second.
             finally:

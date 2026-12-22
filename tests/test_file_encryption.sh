@@ -71,7 +71,7 @@ if [[ $(uname -s) == Linux ]]; then
 
     stop_integration_server
     cp "$config" "$TEST_ROOT/preparation.conf"
-    printf 'ClientTimeout 1\nMaxConn 1\n' >> "$TEST_ROOT/preparation.conf"
+    printf 'ClientTimeout 1\n' >> "$TEST_ROOT/preparation.conf"
     start_integration_server "$TEST_ROOT/preparation.conf"
     python3 -B "$ROOT_DIR/tests/test_versioned_transfers.py" "$CLIENT_BIN" \
         slow-preparation "$preload"
