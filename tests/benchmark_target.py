@@ -126,7 +126,10 @@ def main():
         "-oServerAliveInterval=10", "-oServerAliveCountMax=3",
         f"-oUserKnownHostsFile={args.known_hosts.resolve()}",
     ]
+    file_cipher = os.environ.get("NASFS_FILE_CIPHER") or "xsalsa20poly1305"
+    nasfs_algorithms = f"file: {file_cipher} | control: xchacha20poly1305 secretstream"
     environment = dict(os.environ, NASFS_SERVER_IP=args.nasfs_ip,
+                       NASFS_FILE_CIPHER=file_cipher,
                        NASFS_SERVER_PORT=str(args.nasfs_port),
                        NASFS_ECC=args.ecc if args.series == "ecc" else "off")
     environment.pop("NASFS_EXPECTED_MANIFEST", None)
@@ -166,7 +169,7 @@ def main():
         profile = environment["NASFS_ECC"] if args.series == "ecc" else args.series
         phase = "end-to-end" if args.phase == "end-to-end" else "nasfs-cli"
         record("nasfs", phase, profile, size, run, "put", metrics,
-               "xchacha20poly1305 secretstream")
+               nasfs_algorithms)
         checked_env = dict(environment, NASFS_EXPECTED_MANIFEST=digest)
 
         def download():
@@ -183,7 +186,7 @@ def main():
         metrics, _ = measure(download, lambda: cpu(args.nasfs_cpu), size)
         same_bytes(source, output)
         record("nasfs", phase, profile, size, run, "get", metrics,
-               "xchacha20poly1305 secretstream")
+               nasfs_algorithms)
 
     def measure_sftp(size, run, source, output, directory):
         prepared = args.phase == "transfer"
@@ -264,14 +267,14 @@ def main():
 
     groups = {}
     for row in samples:
-        key = tuple(row[field] for field in ("tool", "phase", "profile", "bytes", "direction"))
+        key = tuple(row[field] for field in ("tool", "phase", "profile", "bytes", "direction", "algorithms"))
         groups.setdefault(key, []).append(row)
 
     summary = []
-    for (tool, phase, profile, size, direction), rows in groups.items():
+    for (tool, phase, profile, size, direction, algorithms), rows in groups.items():
         times = sorted(row["seconds"] for row in rows)
         summary.append(dict(tool=tool, phase=phase, profile=profile, bytes=size,
-                            direction=direction, runs=len(rows),
+                            direction=direction, algorithms=algorithms, runs=len(rows),
                             p50_seconds=statistics.median(times), p95_seconds=times[math.ceil(len(times) * .95) - 1],
                             median_mib_per_second=statistics.median(
                                 row["mib_per_second"] for row in rows),
