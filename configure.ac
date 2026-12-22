@@ -12,8 +12,8 @@ AC_PROG_INSTALL
 m4_ifdef([AM_PROG_AR], [AM_PROG_AR])
 AC_PROG_RANLIB
 
-# Match CMake's C11 and POSIX.1-2008 settings.
-CPPFLAGS="$CPPFLAGS -D_POSIX_C_SOURCE=200809L"
+# Match CMake's C11, POSIX.1-2008, and large-file settings.
+CPPFLAGS="$CPPFLAGS -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64"
 CFLAGS="$CFLAGS -std=c11 -Wall -Wextra"
 
 # Debug option

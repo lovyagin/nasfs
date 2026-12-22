@@ -13,9 +13,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "crypto_engine.h"
 #include "protocol.h"
+#include "version.h"
 
 static int test_key_derivation_and_encryption_round_trip(void) {
   if (sodium_init() < 0) {
@@ -274,6 +277,33 @@ static int test_portable_file_encoding(void) {
          memcmp(ciphertext, expected_ciphertext, sizeof(ciphertext)) != 0;
 }
 
+static int test_large_sparse_container_offset(void) {
+  const nasfs_version_header_t header = {
+      .size = (UINT64_C(1) << 31) + 1,
+      .block_size = NASFS_VERSION_MAX_BLOCK,
+  };
+  int64_t offset;
+  uint32_t length;
+  if (nasfs_version_record(&header, nasfs_version_record_count(&header) - 1,
+                           &offset, &length) < 0 ||
+      offset <= INT32_MAX)
+    return 1;
+
+  FILE* file = tmpfile();
+  if (!file) return 1;
+  int fd = fileno(file);
+  const uint8_t expected = 0x5a;
+  uint8_t actual = 0;
+  struct stat st;
+  int failed = pwrite(fd, &expected, sizeof(expected), (off_t)offset) != 1 ||
+               fstat(fd, &st) < 0 || st.st_size != offset + 1 ||
+               pread(fd, &actual, sizeof(actual), (off_t)offset) != 1 ||
+               actual != expected || ftruncate(fd, (off_t)offset) < 0 ||
+               fstat(fd, &st) < 0 || st.st_size != offset ||
+               pread(fd, &actual, sizeof(actual), (off_t)offset) != 0;
+  return fclose(file) != 0 || failed;
+}
+
 int main(void) {
   if (sodium_init() < 0) {
     fprintf(stderr, "libsodium initialization failed\n");
@@ -304,6 +334,11 @@ int main(void) {
 
   if (test_portable_file_encoding() != 0) {
     fprintf(stderr, "test_portable_file_encoding failed\n");
+    return 1;
+  }
+
+  if (test_large_sparse_container_offset() != 0) {
+    fprintf(stderr, "test_large_sparse_container_offset failed\n");
     return 1;
   }
 

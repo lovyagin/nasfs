@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <oqs/oqs.h>
 #include <pthread.h>
 #include <signal.h>
@@ -43,6 +44,9 @@
 #include "nasfs_client.h"
 #include "pake.h"
 #include "protocol.h"
+
+_Static_assert(sizeof(off_t) >= sizeof(int64_t),
+               "NASFS requires 64-bit file offsets");
 
 #define CLIENT_INITIAL_BUFFER 16384
 #define CLIENT_MAX_RECV_BUFFER (64 * 1024 * 1024)
@@ -1001,7 +1005,16 @@ static int publish_download(nasfs_client_t* client) {
   return 0;
 }
 
+static int valid_io_range(int64_t offset, size_t length) {
+  if (offset >= 0 && length <= SSIZE_MAX &&
+      (uint64_t)length <= (uint64_t)(INT64_MAX - offset))
+    return 1;
+  errno = EOVERFLOW;
+  return 0;
+}
+
 static int read_at(int fd, void* data, size_t len, int64_t offset) {
+  if (!valid_io_range(offset, len)) return -1;
   uint8_t* bytes = data;
   while (len) {
     ssize_t n = pread(fd, bytes, len, (off_t)offset);
@@ -1015,6 +1028,7 @@ static int read_at(int fd, void* data, size_t len, int64_t offset) {
 }
 
 static int write_at(int fd, const void* data, size_t len, int64_t offset) {
+  if (!valid_io_range(offset, len)) return -1;
   const uint8_t* bytes = data;
   while (len) {
     ssize_t n = pwrite(fd, bytes, len, (off_t)offset);
@@ -1220,8 +1234,9 @@ static int load_download_journal(nasfs_client_t* client) {
   struct stat st;
   int rc = -1;
   uint8_t prefix[DOWNLOAD_JOURNAL_DATA];
-  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
-      (st.st_mode & 077u) || !private_download_entry(fd, &st) ||
+  if (fstat(fd, &st) < 0 || st.st_size < 0 || !S_ISREG(st.st_mode) ||
+      st.st_uid != geteuid() || (st.st_mode & 077u) ||
+      !private_download_entry(fd, &st) ||
       (transfer->download_had_destination &&
        same_download_entry(&st, &transfer->download_initial_destination)) ||
       flock(fd, LOCK_EX | LOCK_NB) < 0)
@@ -1648,7 +1663,10 @@ static int replay_download_prefix(uv_stream_t* stream) {
         nasfs_version_hash_block(transfer->header.hash, bytes, meta.size,
                                  hash) < 0 ||
         sodium_memcmp(hash, meta.hash, sizeof(hash)) != 0) {
-      (void)ftruncate(transfer->resume_fd, (off_t)offset);
+      if (ftruncate(transfer->resume_fd, (off_t)offset) < 0)
+        client_message(client, NASFS_CLIENT_ERROR,
+                       "Cannot truncate download checkpoint: %s\n",
+                       strerror(errno));
       rc = -1;
       break;
     }

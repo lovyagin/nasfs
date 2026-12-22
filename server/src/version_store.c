@@ -25,6 +25,9 @@
 #include <sys/acl.h>
 #endif
 
+_Static_assert(sizeof(off_t) >= sizeof(int64_t),
+               "NASFS requires 64-bit file offsets");
+
 static const char staging_prefix[] = ".attempt.";
 static const char version_prefix[] = "v-";
 
@@ -321,7 +324,7 @@ int nasfs_version_open(nasfs_version_store_t* store, const uint8_t id[16],
         rc = uv_translate_sys_error(errno);
       } else {
         struct stat st;
-        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 &&
             st.st_size == sqlite3_column_int64(stmt, 0)) {
           rc = fd;
         } else {
