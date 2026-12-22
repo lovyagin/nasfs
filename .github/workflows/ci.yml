@@ -80,6 +80,13 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v5
+      - &sqlite_development_files
+        name: Ensure SQLite development files
+        run: |
+          if ! pkg-config --exists 'sqlite3 >= 3.38'; then
+            apt-get update
+            apt-get install -y --no-install-recommends libsqlite3-dev
+          fi
 
       - name: Check C formatting
         run: |
@@ -115,6 +122,7 @@ jobs:
     container: *ci_container
     steps:
       - uses: actions/checkout@v5
+      - *sqlite_development_files
 
       - name: Configure
         run: |
@@ -150,6 +158,7 @@ jobs:
     container: *ci_container
     steps:
       - uses: actions/checkout@v5
+      - *sqlite_development_files
 
       - name: Configure
         run: >
@@ -187,6 +196,7 @@ jobs:
     container: *ci_container
     steps:
       - uses: actions/checkout@v5
+      - *sqlite_development_files
 
       - name: Configure sanitizer build
         run: >
