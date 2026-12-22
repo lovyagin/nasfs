@@ -1,3 +1,4 @@
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,10 @@ static void observe(void* data, nasfs_client_event_t event, size_t index,
 }
 
 static int cancelled(void* data) { return ((observed_t*)data)->cancel; }
+
+static volatile sig_atomic_t caught_signal;
+
+static void record_signal(int signum) { caught_signal = signum; }
 
 static int publish(const nasfs_client_options_t* options, const char* source) {
   nasfs_client_result_t result;
@@ -83,6 +88,7 @@ int main(int argc, char** argv) {
       .encryption_password = "test-file-secret",
       .author_key = getenv("NASFS_AUTHOR_PUBLIC_KEY"),
       .block_size = 4096,
+      .watch_signals = 1,
       .notify = observe,
       .should_cancel = cancelled,
       .callback_data = &observed,
@@ -94,6 +100,7 @@ int main(int argc, char** argv) {
   writer.ecc = NASFS_ECC_RS_8;
   writer.notify = NULL;
   writer.should_cancel = NULL;
+  writer.watch_signals = 0;
 
   nasfs_client_session_t* session = NULL;
   nasfs_client_session_t* rejected = NULL;
@@ -103,8 +110,16 @@ int main(int argc, char** argv) {
   size_t size;
   int rc = 1;
 
+  struct sigaction action = {.sa_handler = record_signal};
+  CHECK(sigemptyset(&action.sa_mask) == 0);
+  CHECK(sigaction(SIGTERM, &action, NULL) == 0);
+  CHECK(sigaction(SIGINT, &action, NULL) == 0);
   CHECK(publish(&writer, argv[1]) == 0);
   CHECK(nasfs_client_session_open(&reader, &session) == NASFS_CLIENT_READ_OK);
+  CHECK(raise(SIGTERM) == 0);
+  CHECK(caught_signal == SIGTERM);
+  CHECK(raise(SIGINT) == 0);
+  CHECK(caught_signal == SIGINT);
   CHECK(nasfs_client_file_open(session, "absent", &first) ==
         NASFS_CLIENT_READ_NOT_FOUND);
   CHECK(first == NULL);

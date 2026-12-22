@@ -2950,7 +2950,7 @@ static int open_client_connection(nasfs_client_t* client) {
   }
 
   client->socket->data = client;
-  if (options->watch_signals) {
+  if (!client->read_session && options->watch_signals) {
     rc = uv_signal_init(client->loop, &client->interrupt_watcher);
     if (rc == 0) {
       client->interrupt_watcher.data = client->socket;
