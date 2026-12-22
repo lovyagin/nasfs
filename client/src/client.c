@@ -67,6 +67,7 @@ typedef struct {
   const char* remote_filename;
   char* download_parent;
   const char* download_name;
+  const char* download_checkpoint_name;
   const char* checkpoint;
   FILE* index_file;
   uint8_t* parity[NASFS_ECC_MAX_PARITY];
@@ -92,6 +93,7 @@ typedef struct {
   int resume_fd;
   int spooling;
   int download_directory;
+  int download_checkpoint_directory;
   int download_staging;
   int download_had_destination;
   int put_ack_pending;
@@ -732,26 +734,32 @@ static void discard_download(nasfs_client_t* client) {
     close(client->transfer.download_directory);
     client->transfer.download_directory = -1;
   }
+  if (client->transfer.download_checkpoint_directory >= 0) {
+    close(client->transfer.download_checkpoint_directory);
+    client->transfer.download_checkpoint_directory = -1;
+  }
   free(client->transfer.download_parent);
   client->transfer.download_parent = NULL;
 }
 
-static int prepare_download(nasfs_client_t* client) {
-  const char* slash = strrchr(client->transfer.local_filename, '/');
-  const char* name = slash ? slash + 1 : client->transfer.local_filename;
-  if (!*name) {
+static int open_parent(const char* path, char** parent, const char** name) {
+  const char* slash = strrchr(path, '/');
+  *name = slash ? slash + 1 : path;
+  if (!**name) {
     errno = EINVAL;
     return -1;
   }
-  client->transfer.download_parent =
-      slash ? strndup(client->transfer.local_filename,
-                      (size_t)(name - client->transfer.local_filename))
-            : strdup(".");
-  if (!client->transfer.download_parent) return -1;
-  client->transfer.download_directory = open(
-      client->transfer.download_parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (client->transfer.download_directory < 0) return -1;
-  client->transfer.download_name = name;
+  *parent = slash ? strndup(path, (size_t)(*name - path)) : strdup(".");
+  if (!*parent) return -1;
+  return open(*parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+static int prepare_download(nasfs_client_t* client) {
+  client_transfer_t* transfer = &client->transfer;
+  transfer->download_directory =
+      open_parent(transfer->local_filename, &transfer->download_parent,
+                  &transfer->download_name);
+  if (transfer->download_directory < 0) return -1;
   client->transfer.download_had_destination =
       fstatat(client->transfer.download_directory,
               client->transfer.download_name,
@@ -1189,8 +1197,24 @@ static const uint8_t download_journal_magic[8] = {'N', 'A', 'S', 'G',
 
 static int load_download_journal(nasfs_client_t* client) {
   client_transfer_t* transfer = &client->transfer;
-  int fd =
-      open(transfer->checkpoint, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  char* parent = NULL;
+  int directory = open_parent(transfer->checkpoint, &parent,
+                              &transfer->download_checkpoint_name);
+  free(parent);
+  if (directory < 0) return -1;
+  transfer->download_checkpoint_directory = directory;
+  struct stat checkpoint_parent, output_parent;
+  if (fstat(directory, &checkpoint_parent) < 0 ||
+      fstat(transfer->download_directory, &output_parent) < 0)
+    return -1;
+  if (same_download_entry(&checkpoint_parent, &output_parent) &&
+      strcmp(transfer->download_checkpoint_name, transfer->download_name) ==
+          0) {
+    errno = EINVAL;
+    return -1;
+  }
+  int fd = openat(directory, transfer->download_checkpoint_name,
+                  O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return errno == ENOENT ? 0 : -1;
 
   struct stat st;
@@ -1263,11 +1287,32 @@ static int prepare_download_journal(nasfs_client_t* client,
   if (!transfer->checkpoint || transfer->journal_end) return 0;
   int fd = transfer->resume_fd;
   if (fd < 0) {
-    fd = open(transfer->checkpoint,
-              O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    fd = openat(transfer->download_checkpoint_directory,
+                transfer->download_checkpoint_name,
+                O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
     transfer->resume_fd = fd;
     if (flock(fd, LOCK_EX | LOCK_NB) < 0) return -1;
+
+    // On a case-folding filesystem two previously absent spellings can name
+    // the same entry. Verify the empty file before writing any journal bytes.
+    struct stat destination, journal;
+    if (fstat(fd, &journal) < 0) return -1;
+    if (fstatat(transfer->download_directory, transfer->download_name,
+                &destination, AT_SYMLINK_NOFOLLOW) == 0) {
+      if (same_download_entry(&journal, &destination)) {
+        struct stat named;
+        int directory = transfer->download_checkpoint_directory;
+        const char* name = transfer->download_checkpoint_name;
+        if (fstatat(directory, name, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+            same_download_entry(&journal, &named))
+          (void)unlinkat(directory, name, 0);
+        errno = EINVAL;
+        return -1;
+      }
+    } else if (errno != ENOENT) {
+      return -1;
+    }
   }
   uint8_t prefix[DOWNLOAD_JOURNAL_DATA];
   memcpy(prefix, download_journal_magic, sizeof(download_journal_magic));
@@ -1803,6 +1848,7 @@ static void start_next_operation(uv_stream_t* stream) {
   transfer->local_fd = -1;
   transfer->resume_fd = -1;
   transfer->download_directory = -1;
+  transfer->download_checkpoint_directory = -1;
   transfer->download_staging = -1;
 
   if (client->batch_idx >= client->batch_count) {
@@ -2698,6 +2744,7 @@ int nasfs_client_run(const nasfs_client_options_t* options,
   transfer->local_fd = -1;
   transfer->resume_fd = -1;
   transfer->download_directory = -1;
+  transfer->download_checkpoint_directory = -1;
   transfer->download_staging = -1;
   int return_code = 1;
   if (transferring) {

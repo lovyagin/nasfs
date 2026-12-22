@@ -311,6 +311,22 @@ assert output.read_bytes() == expected_bytes
 run("get", name, output)
 assert output.read_bytes() == first.read_bytes()
 
+# Different spellings of a GET journal must not create ciphertext at the
+# destination, including when neither spelling has an existing inode.
+alias_output = ROOT / "alias-output"
+alias_directory = ROOT / "alias-directory"
+alias_directory.symlink_to(ROOT, target_is_directory=True)
+for path in (str(ROOT) + "/./alias-output", str(alias_directory / "alias-output")):
+    failure = run("get-resume", path, *committed, alias_output, expected=1)
+    assert b"checkpoint" in failure.stderr, failure.stderr
+    assert not alias_output.exists()
+alias_output.write_bytes(b"existing destination")
+alias_checkpoint = ROOT / "alias-checkpoint"
+os.link(alias_output, alias_checkpoint)
+failure = run("get-resume", alias_checkpoint, *committed, alias_output, expected=1)
+assert b"checkpoint" in failure.stderr, failure.stderr
+assert alias_output.read_bytes() == alias_checkpoint.read_bytes() == b"existing destination"
+
 # The client keeps only verified ciphertext in its local GET journal. A
 # subsequent invocation verifies the prefix and requests the same version tail.
 get_journal = ROOT / "download.checkpoint"
