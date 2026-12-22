@@ -2,19 +2,27 @@
 
 Устройство хранилища и команды для работы с версиями описаны в разделе [Версионные передачи](VERSIONED_TRANSFERS.md).
 
-[README](../README.md) · [Протокол](PROTOCOL.md) · [Версионные передачи](VERSIONED_TRANSFERS.md)
+[Карта кода](ARCHITECTURE.md) · [Протокол](PROTOCOL.md) · [Передача и хранение](TRANSFERS.md)
 
 ## Варианты сборки
 
-Для CMake и Autotools нужны набор инструментов C, `pkg-config` и зависимости `libuv`, `liboqs`, `libsodium`, `openssl`, а также SQLite ≥ 3.38 с заголовками и модулем `sqlite3`, доступным через `pkg-config`. Сервер хранит в SQLite каталог версий и контрольные точки загрузок. Зашифрованные данные лежат в отдельных файлах-контейнерах. Выбранные алгоритмы KEM и подписи должны присутствовать в liboqs. Интеграционные сценарии используют Bash, Python 3 и утилиты командной строки, включая OpenSSL. [Хранилище](../server/src/version_store.c).
+Для CMake и Autotools нужны набор инструментов C, `pkg-config` и зависимости `libuv`, `liboqs`, `libsodium`, `openssl`, а также SQLite ≥ 3.38 с заголовками и модулем `sqlite3`, доступным через `pkg-config`. Сервер хранит в SQLite каталог версий и контрольные точки загрузок. Зашифрованные данные лежат в отдельных файлах-контейнерах. Выбранные алгоритмы KEM и подписи должны присутствовать в liboqs. Интеграционные сценарии `ctest` и `make check` требуют Bash, Python 3.8+ и доступный в `PATH` исполняемый `openssl` с поддержкой генерации Ed25519. Это отдельная тестовая зависимость от библиотеки OpenSSL. [Подготовка ключей в тестах](../tests/integration_helpers.sh). [CMakeLists.txt](../CMakeLists.txt), [configure.ac](../configure.ac), [хранилище](../server/src/version_store.c), [CI](../.github/workflows/ci.yml).
+
+На macOS поставь Homebrew OpenSSL 3 первым в `PATH` перед запуском обоих наборов. Проверь, что выбран путь Homebrew и версия OpenSSL 3.
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNASFS_INSTALL_SYSTEMD=OFF
-cmake --build build
-ctest --test-dir build --output-on-failure
+export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+command -v openssl
+openssl version
 ```
 
-Обе сборки используют C11 и `_POSIX_C_SOURCE=200809L`. Для экспорта базы команд CMake можно добавить `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. `ENABLE_DEBUG=ON` задаёт отладочные флаги. `NASFS_ENABLE_SANITIZERS=ON` включает ASan/UBSan с Clang или GCC. CMake создаёт `nasfs_common`, `nasfs_server` и `nasfs_client`. Он также собирает шесть модульных тестов, `benchmark` и `nasfs_optimizer`. Установка копирует сервер, клиент, скрипт управления, конфиг и при соответствующем флаге systemd unit. Каталоги логов, PID и хранилища создаются при установке.
+```sh
+cmake -S . -B build-lint -G Ninja -DCMAKE_BUILD_TYPE=Release -DNASFS_INSTALL_SYSTEMD=OFF
+cmake --build build-lint
+ctest --test-dir build-lint --output-on-failure
+```
+
+CMake использует C11, `_POSIX_C_SOURCE=200809L` и экспортирует `compile_commands.json`. `ENABLE_DEBUG=ON` задаёт отладочные флаги. `NASFS_ENABLE_SANITIZERS=ON` включает ASan/UBSan с Clang или GCC. CMake создаёт `nasfs_common`, `nasfs_client_api`, `nasfs_server` и `nasfs_client`. Он также собирает шесть модульных тестов, `benchmark` и `nasfs_optimizer`. Установка копирует сервер, клиент, скрипт управления, конфиг и при соответствующем флаге systemd unit. Каталоги логов, PID и хранилища создаются при установке.
 
 ```sh
 ./autogen.sh
@@ -23,16 +31,7 @@ make
 make check
 ```
 
-Autotools собирает программы из `server/` и `client/` с общей архивной библиотекой из `common/`. Сборка определяет `HAVE_CONFIG_H`. `make check` регистрирует пять модульных и три интеграционных теста. В архиве `make dist` уже есть `configure`. Начинай с `./configure --disable-systemd`, затем выполни `make` и `make check`. Цели теста ECC, микробенчмарка и оптимизатора определены в CMake. Путь systemd unit настраивается `NASFS_SYSTEMD_UNIT_DIR` в CMake или `--with-systemdsystemunitdir` в Autotools.
-
-Для установки используй `cmake --install build` или `make install`.
-Префикс по умолчанию — `/usr/local`. В нём `bin` содержит сервер, CLI
-и `nasfsctl`, `etc/nasfs` — конфиг, `share/nasfs/storage` — каталог хранения,
-а `var/run/nasfs` и `var/log/nasfs` — PID и журнал. Для пробной CMake-установки
-используй `cmake --install build --prefix "$PWD/install-root"`.
-Пути, записанные в конфиге, скрипте и unit, задаются при конфигурировании.
-`make distclean` очищает результаты Autotools, а `./autoclean.sh` удаляет
-его сгенерированные bootstrap-файлы.
+Autotools собирает программы из `server/` и `client/` с общей архивной библиотекой из `common/`. Сборка определяет `HAVE_CONFIG_H`. `make check` регистрирует пять модульных и три интеграционных теста. Цели теста ECC, микробенчмарка и оптимизатора определены в CMake. Путь systemd unit настраивается `NASFS_SYSTEMD_UNIT_DIR` в CMake или `--with-systemdsystemunitdir` в Autotools. [Настройки Autotools](../configure.ac), [установка](../Makefile.am), [список тестов](../tests/Makefile.am).
 
 ## Серверный конфиг
 
@@ -54,7 +53,7 @@ Autotools собирает программы из `server/` и `client/` с о�
 | `KexAlgorithms` | `ML-KEM-512,Kyber512,ML-KEM-768,Kyber768` | Такой же список, ограничения для выбора профиля |
 | `CipherAlgorithms` | `xchacha20poly1305` | Такой же список, управляющее шифрование |
 | `AuthMethods` | `password,publickey,password+key` | `publickey`, включённые способы допуска |
-| `AuthPassword` | Отсутствует | Закомментирован. Для `password` и `password+key` нужен непустой пароль |
+| `AuthPassword` | Отсутствует | Закомментирован. Для password и password+key нужен заданный пароль |
 | `AuthorizedKeysFile` | `/usr/local/etc/nasfs/authorized_keys` | `sysconfdir/nasfs/authorized_keys` |
 | `PubKeyAuthAlgorithms` | `ML-DSA-65,ML-DSA-44` | Такой же список, допустимые подписи логина |
 | `ServerSigningSeed` | Путь из окружения при отсутствии директивы | Абсолютный путь к Ed25519 seed сервера |
@@ -63,9 +62,9 @@ Autotools собирает программы из `server/` и `client/` с о�
 | `AttemptRetentionSeconds` | 86400 с | 86400 с, срок хранения контрольной точки PUT или сохранённого результата |
 | `VersionQuotaBytes` | 0 | 0 отключает лимит на суммарный объём контейнеров и активных резервирований |
 
-[Встроенные настройки](../server/src/config/config.c), `server/config/nasfs.conf.in`, [логирование](../server/src/logging/log.c).
+[Встроенные настройки](../server/src/config/config.c), [поставляемый конфиг](../server/config/nasfs.conf.in), [логирование](../server/src/logging/log.c).
 
-`AuthMethods` принимает список из `password`, `publickey` и `password+key` через запятую. Чтобы допускать только с двумя факторами, укажи `AuthMethods password+key`, задай непустой `AuthPassword` и добавь публичный ключ входа в `AuthorizedKeysFile`. На клиенте задай `NASFS_AUTH_METHOD=password+key`, `NASFS_AUTH_PASSWORD` и `NASFS_IDENTITY_FILE`. [Порядок обмена](PROTOCOL.md#auth-и-состояние-сервера).
+`StorageDir` должен существовать и принадлежать эффективному UID сервера. Запись группе и остальным запрещена. На macOS сервер отклоняет расширенный ACL. Приватный каталог версий также принадлежит эффективному UID сервера. Для него запрещены все права группы и остальных, и он должен находиться на том же устройстве, что и корень. Для SQLite используй локальную ФС с корректными файловыми блокировками. [Проверки каталога](../server/src/version_store.c).
 
 ## Локальная настройка
 
@@ -178,30 +177,30 @@ sequenceDiagram
     participant I as Промежуточный процесс
     participant D as Сервер
     P->>M: nasfs_server и путь к конфигу
-    M->>M: Прочитать конфиг и определить режим
+    M->>M: Прочитать конфиг
     alt DaemonMode Yes
-        M->>M: Абсолютные пути, загрузка ключей и настройка лога
-        M->>I: daemonize, fork и ожидание
+        M->>M: Привязать относительные пути, загрузить ключи и лог
+        M->>I: fork и ожидание
         I->>D: setsid, второй fork
-        D->>D: chdir и перенаправление stdio
-        D->>D: Открыть хранилище и каталог SQLite
-        D->>D: Настроить listener и записать PID
+        D->>D: chdir("/"), перенаправить stdio
+        D->>D: Открыть каталог версий
+        D->>D: Запустить listener и записать PID
         D-->>I: Готовность через pipe
         I-->>M: Код выхода
         M-->>P: Результат запуска
     else DaemonMode No
-        M->>M: Загрузить ключи, настроить лог и открыть хранилище
-        M->>M: Настроить listener и PID, работать в foreground
+        M->>M: Загрузить ключи и лог, открыть каталог версий
+        M->>M: Запустить listener и записать PID
     end
 ```
 
-- Перед `daemonize()` процесс превращает относительные `LogFile`, `PidFile`, `AuthorizedKeysFile` и `StorageDir` в абсолютные пути от исходного каталога. Ключи и лог инициализируются до отделения. После `daemonize()` дочерний процесс открывает хранилище и каталог SQLite, запускает listener и записывает PID. Только затем он сообщает о готовности.
+- До отделения `resolve_daemon_paths` привязывает относительные `LogFile`, `PidFile`, `AuthorizedKeysFile` и `StorageDir` к исходному рабочему каталогу. Ключи сервера и автора читаются до отделения. После второго fork, `chdir("/")` и перенаправления stdio дочерний процесс открывает каталог версий и лишь затем запускает listener. Логгер проверяет путь на старте и открывает файл для записей в режиме append.
 - Listener начинает слушать до записи PID. `pid_file.c` удерживает lock на открытом fd. При штатной остановке сервер удаляет принадлежащий ему PID-файл. В daemon-режиме ошибка до готовности приводит к EOF в status pipe, ожиданию дочернего процесса и проверке PID-файла на очистку.
 - `nasfsctl start` запрашивает режим у бинарника. Для daemon-режима он ждёт результата launcher. Для foreground запускает процесс в фоне и ждёт появления подходящего PID. `stop` посылает SIGTERM после проверки PID и командной строки. `restart` запускается после успешного stop. Скрипт использует пути установки. При запуске через sudo он удаляет из окружения пути к ключам из `NASFS_SERVER_SIGNING_SEED` и `NASFS_AUTHOR_PUBLIC_KEY`, поэтому привилегированный запуск использует пути из конфига.
 - Поставляемый systemd unit использует `Type=forking`, `PIDFile` и `Restart=on-failure`. Путь к PID должен совпадать с конфигом. В шаблоне `ExecStart` пути бинарника и конфига заключены в кавычки. `ExecStop` отправляет SIGTERM. При изменении префикса связи между путями задаются на этапе конфигурации сборки.
-- Серверный SIGINT или SIGTERM останавливает основной `uv_run`. Затем `uv_walk` запрашивает закрытие handles. Второй `uv_run` завершает callbacks, после чего закрываются loop, storage fd и PID-файл. Клиент при сигнале возвращает `128 + signum` и очищает staging GET.
+- Серверный SIGINT или SIGTERM останавливает основной `uv_run`. Затем `uv_walk` запрашивает закрытие handles. Второй `uv_run` завершает callbacks, после чего закрываются loop, каталог версий и PID-файл. Клиент при сигнале возвращает `128 + signum` и очищает staging GET.
 
-[Сервер](../server/src/main.c), [daemonize](../server/src/utils/daemon.c), [PID-файл](../server/src/utils/pid_file.c), `nasfsctl`, `systemd/nasfs.service.in`.
+[Сервер](../server/src/main.c), [daemonize](../server/src/utils/daemon.c), [PID-файл](../server/src/utils/pid_file.c), [nasfsctl](../utils/nasfsctl.in), [systemd unit](../systemd/nasfs.service.in).
 
 ## Ключевой материал и окружение
 
@@ -217,28 +216,20 @@ sequenceDiagram
 
 Ed25519-файлы содержат ровно 32 сырых байта. `nasfs_handshake_read_key` проверяет обычный файл, владельца, длину и права. Проверка seed запрещает доступ группы и остальных. Для публичного ключа запрещена запись группы и остальных. Приватный формат `keygen` содержит заголовок `NASFS-MLDSA-PRIVATE-v1`, имя алгоритма, публичный и секретный hex на отдельных строках. Лимиты NASFS для этого формата составляют 127 байт имени алгоритма, 4096 байт публичного и 4999 байт секретного ключа до hex-кодирования. Тип и ожидаемые размеры дополнительно сверяются с liboqs. `keygen` записывает и синхронизирует два staging-файла, затем публикует их через `link` без замены. При отказе второй публикации выполняется попытка удалить первое имя. CLI требует, чтобы пароль файла отличался от пароля входа, если заданы оба. [Штатные примеры подготовки ключей](#локальная-настройка), [чтение ключей](../common/src/handshake.c), [генерация](../client/src/main.c), [чтение identity](../client/src/client.c).
 
-Для службы задай абсолютные пути `ServerSigningSeed` и `AuthorPublicKey`
-в установленном конфиге. При обычном запуске пути из конфига имеют
-приоритет над окружением. Ключ сервера должен быть доступен на чтение
-учётной записи службы, например с правами `0600`. При смене `StorageDir`
-создай каталог заранее и предоставь доступ этой же учётной записи.
-Управляй службой через `nasfsctl start|stop|restart|status` или через
-`systemctl start nasfs` и `systemctl status nasfs` в установленной системе.
-
 ### Выбор CLI
 
 | Переменная | Значение по умолчанию и влияние |
 | --- | --- |
 | `NASFS_SERVER_IP`, `NASFS_SERVER_PORT` | `127.0.0.1`, `5252`. Определяют TCP endpoint и имя pin |
 | `NASFS_KEX_ALGORITHMS`, `NASFS_CIPHER_ALGORITHMS` | Списки предложения handshake. По умолчанию четыре KEM-профиля и `xchacha20poly1305` |
-| `NASFS_AUTH_METHOD`, `NASFS_AUTH_USER` | `password`, `user`. Для поставляемого конфига укажи `publickey`. В парольных методах имя занимает от 1 до 255 байт |
+| `NASFS_AUTH_METHOD`, `NASFS_AUTH_USER` | `password`, `user`. CLI поддерживает `password`, `publickey` и `password+key`. Для поставляемой серверной политики задаётся `publickey` |
 | `NASFS_AUTH_SIG_ALGORITHM` | `ML-DSA-65`, алгоритм подписи логина |
 | `NASFS_FILE_CIPHER` | `xsalsa20poly1305`. Допустимы также `xchacha20poly1305` и `aes256gcm`. GET берёт алгоритм из метаданных |
 | `NASFS_FILE_HASH` | `blake2b`. Допустимы также `sha256` и `blake3`. GET берёт алгоритм из метаданных |
 | `NASFS_KDF` | `argon2id`, единственное поддерживаемое значение |
 | `NASFS_BLOCK_SIZE` | 65536, от 4096 до 4194304. Размер блока нового PUT |
 | `NASFS_ECC` | `off`. Для PUT доступны также `xor-4+1`, `xor-8+1`, `xor-16+1` и `rs-8+2` |
-| `NASFS_EXPECTED_MANIFEST` | 64 hex-цифры ожидаемого digest при одиночном GET |
+| `NASFS_EXPECTED_MANIFEST` | 64 hex-цифры из доверенного источника. При одиночном GET по имени проверяет дайджест текущей версии. Для выбора сохранённой версии используй ID и дайджест в `get-version` |
 
 `put <local> [remote]` берёт имя из basename локального пути при отсутствии аргумента. `get <remote> [local]` по умолчанию пишет в basename удалённого имени. `mput <local>...` выбирает удалённые имена по basename и требует свободных имён. У `mget <local>...` аргументы задают локальные пути, удалённые имена берутся из basename. В пакетах максимум 512 операций. При отказе дальнейшая очередь прекращается. Уже успешно опубликованные элементы сохраняются. [CLI](../client/src/main.c), [API](../client/include/nasfs_client.h).
 
@@ -246,46 +237,21 @@ Ed25519-файлы содержат ровно 32 сырых байта. `nasfs_
 
 | Где искать | Что проверяется или измеряется |
 | --- | --- |
-| `unit_handshake`, `unit_auth`, `unit_pake` | Кодеки, выбор профиля, аутентификация и получение общего PAKE-ключа |
-| `unit_encryption`, `unit_config`, `unit_ecc` | Криптография, фрейминг и манифест, директивы сервера, восстановление XOR |
-| `integration_e2e` | PUT/GET с побайтовой проверкой, методы входа, совпадения имён и пакетные операции |
-| `integration_encryption` | Ключи и соли, варианты шифра и хеша, локальная и серверная публикация, восстановление |
-| `integration_lifecycle` | Запуск, сигналы, PID, daemon readiness и локальная проверка скрипта управления |
-| `tests/test_systemd.sh` | Отдельный запуск с Linux user manager и установленным префиксом. Есть перенос данных и рестарт |
-| `tests/fault_injection.c`, `tests/test_transfer_recovery.py` | Управляемые отказы и задержки I/O, обрыв и наблюдение за итогом операции в интеграционных тестах. Часть путей доступна на Linux |
-| `benchmark`, `nasfs_optimizer` | Локальные измерения примитивов и компонентов |
-| `tests/benchmark_e2e.sh`, `tests/benchmark_blocksize.sh`, `tests/benchmark_iops.sh` | Передачи целиком, влияние размера блока и серий мелких файлов. SFTP зависит от доступной доверенной SSH-сессии |
+| [unit_handshake](../tests/test_handshake.c), [unit_auth](../tests/test_auth.c), [unit_pake](../tests/test_pake.c) | Кодеки, выбор профиля, аутентификация и получение общего PAKE-ключа |
+| [unit_encryption](../tests/test_encryption.c), [unit_config](../tests/test_config.c), [unit_ecc](../tests/test_ecc.c) | Шифрование блоков, фрейминг, директивы сервера, XOR-чётность и восстановление |
+| [integration_e2e](../tests/test_end_to_end.sh) | PUT/GET с побайтовой проверкой, методы входа, совпадения имён и пакетные операции |
+| [integration_encryption](../tests/test_file_encryption.sh) | Варианты шифра и хеша, диапазоны, конфликты версий, локальная и серверная публикация, контрольные точки и ECC |
+| [integration_lifecycle](../tests/test_lifecycle.sh) | Запуск, сигналы, PID, daemon readiness и локальная проверка скрипта управления |
+| [Сценарий systemd](../tests/test_systemd.sh) | Отдельный запуск с Linux user manager и установленным префиксом. Есть перенос данных и рестарт |
+| [benchmark](../tests/benchmark.c), [nasfs_optimizer](../utils/nasfs_optimizer.c) | Локальные измерения примитивов и компонентов |
+| [benchmark_e2e](../tests/benchmark_e2e.sh), [blocksize](../tests/benchmark_blocksize.sh), [IOPS](../tests/benchmark_iops.sh) | Передачи целиком, влияние размера блока и серий мелких файлов. SFTP зависит от доступной доверенной SSH-сессии |
 
-Workflow `CI` проверяет HTML и внутренние ссылки при push в ветку или тег
-и на PR в `main` или `develop`. Эти PR и push в `main` или `develop`
-дополнительно запускают lint, Autotools, CMake и ASan/UBSan при изменениях
-кода, сборки или CI. Push релизного тега `vMAJOR.MINOR.PATCH` и ручной
-запуск выполняют все проверки. Итоговый статус называется `CI status`.
-[GitHub Actions](https://github.com/lovyagin/nasfs/actions/workflows/ci.yml).
+CTest регистрирует `integration_encryption`, который запускает [tests/test_file_encryption.sh](../tests/test_file_encryption.sh). Тот же shell-сценарий входит в `make check` и вызывает [tests/test_versioned_transfers.py](../tests/test_versioned_transfers.py).
 
-Lint, Autotools, CMake и ASan/UBSan используют готовый образ
-`ghcr.io/<владелец>/nasfs-ci:ubuntu-24.04`. Workflow `Build CI Image`
-собирает и публикует его при изменении Dockerfile, скрипта установки
-зависимостей или самого workflow в `main` или `develop`.
-В новом форке сначала дождись публикации образа. Если пакет уже существует,
-проверь, что репозиторию разрешено читать его через GitHub Actions.
+- Сценарий `crash-checkpoint` ждёт контрольной точки, завершает сервер через SIGKILL и после перезапуска проверяет возобновление PUT и побайтовый GET.
+- На Linux shell-сценарий отдельно подставляет короткую асинхронную запись через `LD_PRELOAD`, проверяет отказ PUT и побайтовую сохранность ранее опубликованной версии. [Инъекция I/O](../tests/fault_injection.c).
 
-После успешного CI на push GitHub Pages обновляет версию соответствующей
-ветки или релизного тега. Документация `develop` доступна в `/dev/`, документация
-`main` — в `/main/`, а релиз `v1.2.3` — в `/versions/v1.2.3/`. Корень
-открывает `/main/`, если она опубликована, или `/dev/`.
-В шапке каждой страницы можно переключить версию. Если нужной страницы нет,
-ссылка открывает главную выбранной версии. Служебная ветка `pages-snapshots`
-хранит HTML последнего успешного деплоя каждой версии. Если сборка или деплой
-одной ветки завершается ошибкой, сайт сохраняет её прежнюю версию, а другая
-ветка может обновляться.
-В настройках Pages выбери GitHub Actions как источник. Если окружение
-`github-pages` использует выбранные ветки и теги, разреши ветки `main`
-и `develop` и добавь правило типа Tag с шаблоном `v*`. Workflow публикует
-теги с тремя числовыми компонентами без суффиксов. Коммит тега должен
-содержать этот workflow.
-
-При чтении замеров учитывай настройки бенчмарка. Таймер end-to-end NASFS включает запуск CLI, Argon2id, соединение, аутентификацию и перенос. Скрипт проверяет данные GET. Команды для локального запуска приведены ниже.
+[GitHub Actions](../.github/workflows/ci.yml) устанавливает зависимости на Ubuntu runner и запускает lint, Autotools, CMake и сборку с ASan/UBSan. При чтении замеров учитывай настройки бенчмарка. Таймер end-to-end NASFS включает запуск CLI, Argon2id, соединение, аутентификацию и перенос. Скрипт проверяет данные GET. Для локальных статических анализаторов, clangd и Joern см. [ANALYSIS.md](../ANALYSIS.md).
 
 ## Локальные проверки
 
@@ -331,7 +297,7 @@ NASFS_TEST_INSTALL_PREFIX="$prefix" tests/test_systemd.sh
 | Включён daemon-режим, процесс не готов | Проверить конфликты порта и права на PID-файл. Launcher возвращает отказ по pipe |
 | Клиент завершается до TCP | Проверить pin для фактического IPv4:порт, `master.salt`, окружение, ключ автора и совместимость настроек CLI |
 | Handshake не согласован | Сверить предложение, серверную политику и алгоритмы в liboqs обеих сборок |
-| Вход не принят | Сверить `AuthMethods`, пароль для SPAKE2, ключ в `AuthorizedKeysFile` и допустимый алгоритм подписи для выбранного метода |
+| Вход не принят | Сверить `AuthMethods`, пароль или строку ключа и алгоритм в allowlist |
 | PUT принят, но имени нет | Проверить `PUT_RESULT` и серверный лог, права на каталог версий, режим запроса, свойства ФС и допустимость замены |
-| CLI сообщает неизвестный итог PUT | Повторить `put-resume` с тем же журналом, если он есть. Для проверочного GET можно закрепить ожидаемый дайджест через `NASFS_EXPECTED_MANIFEST` |
-| GET не публикует файл | Сверить пароль файла и `master.salt`, ключ автора, целостность контейнера и права локального назначения |
+| CLI сообщает неизвестный итог PUT | Для `put-resume` повторить вызов с тем же журналом. Для обычного PUT выполнить `resolve` или проверочный GET и сверить результат с известной версией |
+| GET не публикует файл | Сверить пароль, исходный KDF и соль, ключ автора, целостность контейнера и права локального назначения |
