@@ -2731,12 +2731,16 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
               start_next_operation(stream);
               break;
             case NASFS_CMD_ERROR:
-              if (client->read_session) {
-                if (error_is(&plain_frame, "Authentication failed"))
-                  client->read_status = NASFS_CLIENT_READ_ACCESS;
-                else if (error_is(&plain_frame, "Version unavailable"))
-                  client->read_status = NASFS_CLIENT_READ_NOT_FOUND;
+              if (client->read_session && transfer->get_ack_pending &&
+                  error_is(&plain_frame, "Version unavailable")) {
+                transfer->get_ack_pending = 0;
+                client->read_status = NASFS_CLIENT_READ_NOT_FOUND;
+                client->read_pending = 0;
+                break;
               }
+              if (client->read_session &&
+                  error_is(&plain_frame, "Authentication failed"))
+                client->read_status = NASFS_CLIENT_READ_ACCESS;
               if (transfer->current_op == NASFS_CLIENT_PUT &&
                   transfer->put_ack_pending)
                 client->results[client->batch_idx - 1].outcome =
@@ -2964,7 +2968,7 @@ static int open_client_connection(nasfs_client_t* client) {
   }
 
   client->socket->data = client;
-  if (options->watch_signals) {
+  if (!client->read_session && options->watch_signals) {
     rc = uv_signal_init(client->loop, &client->interrupt_watcher);
     if (rc == 0) {
       client->interrupt_watcher.data = client->socket;
@@ -3175,46 +3179,46 @@ static nasfs_client_read_status_t fetch_verified_range(
   return await_session_read(client);
 }
 
+/* The private buffer covers complete blocks, with EOF capping the last one. */
 static nasfs_client_read_status_t read_cached_blocks(nasfs_client_file_t* file,
                                                      uint64_t offset,
                                                      uint8_t* temporary,
                                                      size_t length) {
   nasfs_client_t* client = file->session;
   nasfs_read_cache_t* cache = client->read_cache;
-  nasfs_client_read_status_t status = NASFS_CLIENT_READ_OK;
   size_t block_size = file->info.block_size;
-  uint8_t* scratch = NULL;
-  size_t remaining = length;
-  while (remaining) {
-    status = read_session_status(client);
-    if (status != NASFS_CLIENT_READ_OK) break;
-    uint64_t block_start = offset - offset % block_size;
-    uint64_t available = file->info.size - block_start;
-    size_t block_length =
-        available < block_size ? (size_t)available : block_size;
+  uint64_t end = offset + length;
+  uint64_t last = (end - 1) / block_size;
+  while (offset < end) {
+    nasfs_client_read_status_t status = read_session_status(client);
+    if (status != NASFS_CLIENT_READ_OK) return status;
+    size_t count =
+        end - offset < block_size ? (size_t)(end - offset) : block_size;
     nasfs_read_cache_key_t key = {.version = file->info.version,
                                   .block = offset / block_size};
     const uint8_t* block = nasfs_read_cache_lookup(cache, &key);
-    if (!block) {
-      if (!scratch) scratch = malloc(block_size);
-      if (!scratch) return NASFS_CLIENT_READ_FAILED;
-      status = fetch_verified_range(file, block_start, scratch, block_length);
-      if (status != NASFS_CLIENT_READ_OK) break;
-      nasfs_read_cache_insert(cache, &key, scratch, block_length);
-      block = scratch;
+    if (block) {
+      memcpy(temporary, block, count);
+    } else {
+      uint64_t last_missing = nasfs_read_cache_extend_miss(cache, key, last);
+      uint64_t run_end =
+          last_missing == last ? end : (last_missing + 1) * block_size;
+      count = (size_t)(run_end - offset);
+      status = fetch_verified_range(file, offset, temporary, count);
+      if (status != NASFS_CLIENT_READ_OK) return status;
+      size_t position = 0;
+      while (position < count) {
+        size_t bytes =
+            count - position < block_size ? count - position : block_size;
+        nasfs_read_cache_insert(cache, &key, temporary + position, bytes);
+        position += bytes;
+        key.block++;
+      }
     }
-    size_t within = (size_t)(offset - block_start);
-    size_t count = block_length - within;
-    if (count > remaining) count = remaining;
-    memcpy(temporary + (length - remaining), block + within, count);
-    remaining -= count;
+    temporary += count;
     offset += count;
   }
-  if (scratch) {
-    sodium_memzero(scratch, block_size);
-    free(scratch);
-  }
-  return status;
+  return NASFS_CLIENT_READ_OK;
 }
 
 nasfs_client_read_status_t nasfs_client_file_read(nasfs_client_file_t* file,
@@ -3231,17 +3235,30 @@ nasfs_client_read_status_t nasfs_client_file_read(nasfs_client_file_t* file,
   if (offset >= file->info.size || !length) return NASFS_CLIENT_READ_OK;
   uint64_t available = file->info.size - offset;
   if (length > available) length = (size_t)available;
-  uint8_t* temporary = malloc(length);
+  uint64_t read_start = offset;
+  uint64_t read_end = offset + length;
+  if (client->read_cache) {
+    size_t block_size = file->info.block_size;
+    read_start -= read_start % block_size;
+    if (read_end % block_size) {
+      uint64_t padding = block_size - read_end % block_size;
+      uint64_t tail = file->info.size - read_end;
+      read_end += padding < tail ? padding : tail;
+    }
+  }
+  if (read_end - read_start > SIZE_MAX) return NASFS_CLIENT_READ_FAILED;
+  size_t buffer_length = (size_t)(read_end - read_start);
+  uint8_t* temporary = malloc(buffer_length);
   if (!temporary) return NASFS_CLIENT_READ_FAILED;
 
   status = client->read_cache
-               ? read_cached_blocks(file, offset, temporary, length)
+               ? read_cached_blocks(file, read_start, temporary, buffer_length)
                : fetch_verified_range(file, offset, temporary, length);
   if (status == NASFS_CLIENT_READ_OK) {
-    memcpy(buffer, temporary, length);
+    memcpy(buffer, temporary + (size_t)(offset - read_start), length);
     *read_bytes = length;
   }
-  sodium_memzero(temporary, length);
+  sodium_memzero(temporary, buffer_length);
   free(temporary);
   return status;
 }

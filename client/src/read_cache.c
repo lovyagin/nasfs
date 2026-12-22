@@ -83,19 +83,37 @@ void nasfs_read_cache_destroy(nasfs_read_cache_t* cache) {
   free(cache);
 }
 
-const uint8_t* nasfs_read_cache_lookup(nasfs_read_cache_t* cache,
+static nasfs_cache_entry_t* find_entry(const nasfs_read_cache_t* cache,
                                        const nasfs_read_cache_key_t* key) {
   size_t bucket = bucket_for(cache, key);
   for (nasfs_cache_entry_t* entry = cache->buckets[bucket]; entry;
        entry = entry->bucket_next) {
-    if (keys_equal(&entry->key, key)) {
-      cache->policy->hit(cache->policy_state, entry);
-      cache->hits++;
-      return entry->bytes;
-    }
+    if (keys_equal(&entry->key, key)) return entry;
   }
-  cache->misses++;
   return NULL;
+}
+
+const uint8_t* nasfs_read_cache_lookup(nasfs_read_cache_t* cache,
+                                       const nasfs_read_cache_key_t* key) {
+  nasfs_cache_entry_t* entry = find_entry(cache, key);
+  if (!entry) {
+    cache->misses++;
+    return NULL;
+  }
+  cache->policy->hit(cache->policy_state, entry);
+  cache->hits++;
+  return entry->bytes;
+}
+
+uint64_t nasfs_read_cache_extend_miss(nasfs_read_cache_t* cache,
+                                      nasfs_read_cache_key_t key,
+                                      uint64_t last) {
+  while (key.block < last) {
+    key.block++;
+    if (find_entry(cache, &key)) return key.block - 1;
+    cache->misses++;
+  }
+  return last;
 }
 
 static int evict(nasfs_read_cache_t* cache, size_t incoming) {
