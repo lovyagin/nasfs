@@ -48,13 +48,15 @@ static int sort_time(const void* a, const void* b) {
 
 static int measure_trace(const nasfs_client_options_t* options,
                          const char* name, size_t cache_limit,
+                         nasfs_client_cache_policy_t policy,
                          const trace_t* trace) {
   nasfs_client_session_t* session = NULL;
   nasfs_client_file_t* file = NULL;
   uint8_t* block = NULL;
   int rc = -1;
   if (nasfs_client_session_open(options, &session) != NASFS_CLIENT_READ_OK ||
-      nasfs_client_session_configure_cache(session, cache_limit) < 0 ||
+      nasfs_client_session_configure_cache_policy(session, cache_limit,
+                                                  policy) < 0 ||
       nasfs_client_file_open(session, name, &file) != NASFS_CLIENT_READ_OK)
     goto cleanup;
   nasfs_client_read_info_t info;
@@ -82,9 +84,11 @@ static int measure_trace(const nasfs_client_options_t* options,
   qsort(times, trace->count, sizeof(times[0]), sort_time);
   size_t median = (trace->count - 1) / 2;
   size_t p95 = (trace->count * 95 + 99) / 100 - 1;
+  const char* mode = "off";
+  if (cache_limit) mode = policy == NASFS_CLIENT_CACHE_2Q ? "2q" : "lru";
   printf("%s,%s,%zu,%zu,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
          ",%" PRIu64 ",%" PRIu64 ",%.3f,%.3f\n",
-         trace->name, cache_limit ? "lru" : "off", cache_limit, trace->count,
+         trace->name, mode, cache_limit, trace->count,
          after.get_requests - before.get_requests, sent + received,
          after.cache_hits, after.cache_misses, after.cache_evictions,
          (uint64_t)after.cache_memory_bytes, times[median] / 1000.0,
@@ -124,8 +128,12 @@ int main(int argc, char** argv) {
       "trace,cache,limit_bytes,reads,get_requests,network_bytes,hits,misses,"
       "evictions,cache_memory_bytes,p50_us,p95_us");
   for (size_t i = 0; i < sizeof(traces) / sizeof(traces[0]); i++) {
-    if (measure_trace(&options, argv[1], 0, &traces[i]) < 0 ||
-        measure_trace(&options, argv[1], 34816, &traces[i]) < 0)
+    if (measure_trace(&options, argv[1], 0, NASFS_CLIENT_CACHE_LRU,
+                      &traces[i]) < 0 ||
+        measure_trace(&options, argv[1], 34816, NASFS_CLIENT_CACHE_LRU,
+                      &traces[i]) < 0 ||
+        measure_trace(&options, argv[1], 34816, NASFS_CLIENT_CACHE_2Q,
+                      &traces[i]) < 0)
       return 1;
   }
   return 0;

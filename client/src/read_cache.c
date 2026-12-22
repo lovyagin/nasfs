@@ -36,8 +36,11 @@ static int keys_equal(const nasfs_read_cache_key_t* first,
                 sizeof(first->version.digest)) == 0;
 }
 
-nasfs_read_cache_t* nasfs_read_cache_create(size_t limit) {
-  const nasfs_read_cache_policy_t* policy = &nasfs_read_cache_lru;
+nasfs_read_cache_t* nasfs_read_cache_create(
+    size_t limit, nasfs_client_cache_policy_t selected) {
+  const nasfs_read_cache_policy_t* policy = selected == NASFS_CLIENT_CACHE_2Q
+                                                ? &nasfs_read_cache_two_queues
+                                                : &nasfs_read_cache_lru;
   size_t bucket_count = limit / (4 * NASFS_VERSION_MIN_BLOCK);
   if (!bucket_count) bucket_count = 1;
   if (bucket_count > 4096) bucket_count = 4096;
@@ -56,6 +59,8 @@ nasfs_read_cache_t* nasfs_read_cache_create(size_t limit) {
   cache->allocated = cache->base_allocation;
   cache->bucket_count = bucket_count;
   cache->policy = policy;
+  if (policy->initialize)
+    policy->initialize(cache->policy_state, limit - cache->base_allocation);
   return cache;
 }
 
@@ -93,8 +98,9 @@ const uint8_t* nasfs_read_cache_lookup(nasfs_read_cache_t* cache,
   return NULL;
 }
 
-static int evict(nasfs_read_cache_t* cache) {
-  nasfs_cache_entry_t* oldest = cache->policy->evict(cache->policy_state);
+static int evict(nasfs_read_cache_t* cache, size_t incoming) {
+  nasfs_cache_entry_t* oldest =
+      cache->policy->evict(cache->policy_state, incoming);
   if (!oldest) return -1;
   size_t bucket = bucket_for(cache, &oldest->key);
   nasfs_cache_entry_t** link = &cache->buckets[bucket];
@@ -113,7 +119,7 @@ void nasfs_read_cache_insert(nasfs_read_cache_t* cache,
   size_t allocation = sizeof(nasfs_cache_entry_t) + length;
   if (allocation > cache->limit - cache->base_allocation) return;
   while (allocation > cache->limit - cache->allocated)
-    if (evict(cache) < 0) return;
+    if (evict(cache, allocation) < 0) return;
 
   nasfs_cache_entry_t* entry = malloc(allocation);
   if (!entry) return;
