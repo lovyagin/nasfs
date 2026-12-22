@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compare end-to-end NASFS and OpenSSH SFTP on a dedicated Linux NAS."""
+"""Measure explicitly labeled NASFS and OpenSSH SFTP phases on a Linux NAS."""
 
 import argparse
 import csv
 import hashlib
+import hmac
 import math
 import os
 from pathlib import Path
@@ -38,6 +39,14 @@ def same_bytes(first, second):
             return hashlib.file_digest(stream, "sha256").digest()
     if first.stat().st_size != second.stat().st_size or digest(first) != digest(second):
         raise RuntimeError("Transferred content does not match the input")
+
+
+def ciphertext_mac(path, key):
+    tag = hmac.new(key, digestmod="sha256")
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            tag.update(chunk)
+    return tag.digest()
 
 
 def sftp_path(path):
@@ -89,6 +98,9 @@ def parse_args():
     parser.add_argument("--sftp-cpu", help="Dedicated SFTP service cgroup cpu.stat")
     parser.add_argument("--series", choices=["baseline", "resume", "ecc"],
                         default="baseline")
+    parser.add_argument("--phase", choices=["end-to-end", "transfer"],
+                        default="end-to-end",
+                        help="include SFTP local encryption or time prepared ciphertext")
     parser.add_argument("--ecc", choices=["xor-4+1", "xor-8+1", "xor-16+1", "rs-8+2"],
                         default="rs-8+2")
     parser.add_argument("--sizes", type=int, nargs="+",
@@ -98,6 +110,8 @@ def parse_args():
     args = parser.parse_args()
     if args.runs < 1 or any(size < 1 for size in args.sizes):
         parser.error("Runs and sizes must be positive")
+    if args.phase == "transfer" and args.series != "baseline":
+        parser.error("The transfer phase is available only in the baseline series")
     if args.series == "baseline" and (not args.sftp or not args.sftp_cpu):
         parser.error("The baseline requires a dedicated SFTP service and CPU counter")
     if args.sftp and args.sftp == args.management and args.sftp_port == args.management_port:
@@ -130,10 +144,10 @@ def main():
             algorithms += ["-oMACs=" + mac]
         return command([*batch, *algorithms, "--", args.sftp], stdin=lines)
 
-    def record(tool, profile, size, run, direction, metrics, algorithms=""):
-        samples.append(dict(series=args.series, tool=tool, profile=profile, bytes=size,
-                            run=run, direction=direction, algorithms=algorithms,
-                            **metrics))
+    def record(tool, phase, profile, size, run, direction, metrics, algorithms=""):
+        samples.append(dict(series=args.series, tool=tool, phase=phase, profile=profile,
+                            bytes=size, run=run, direction=direction,
+                            algorithms=algorithms, **metrics))
 
     def measure_nasfs(size, run, source, output, directory):
         name = f"benchmark-{remote.split('-')[-1]}-{size}-{run}"
@@ -150,37 +164,76 @@ def main():
             raise RuntimeError("NASFS PUT did not return a manifest digest")
         digest = published[1]
         profile = environment["NASFS_ECC"] if args.series == "ecc" else args.series
-        record("nasfs", profile, size, run, "put", metrics,
+        phase = "end-to-end" if args.phase == "end-to-end" else "nasfs-cli"
+        record("nasfs", phase, profile, size, run, "put", metrics,
                "xchacha20poly1305 secretstream")
-        get = ["get", name, str(output)]
-        if args.series == "resume":
-            resolved = nasfs(["resolve", name]).stdout
-            version = re.search(r"^([0-9a-f]{32}) " + digest + "$", resolved, re.M)
-            if not version:
-                raise RuntimeError("NASFS resolved a different version")
-            object_id = version[1]
-            get = ["get-resume", str(directory / "get.journal"), object_id, digest, str(output)]
         checked_env = dict(environment, NASFS_EXPECTED_MANIFEST=digest)
-        metrics, _ = measure(lambda: nasfs(get, checked_env), lambda: cpu(args.nasfs_cpu), size)
+
+        def download():
+            get = ["get", name, str(output)]
+            if args.series == "resume":
+                resolved = nasfs(["resolve", name]).stdout
+                version = re.search(r"^([0-9a-f]{32}) " + digest + "$", resolved, re.M)
+                if not version:
+                    raise RuntimeError("NASFS resolved a different version")
+                get = ["get-resume", str(directory / "get.journal"), version[1],
+                       digest, str(output)]
+            return nasfs(get, checked_env)
+
+        metrics, _ = measure(download, lambda: cpu(args.nasfs_cpu), size)
         same_bytes(source, output)
-        record("nasfs", profile, size, run, "get", metrics,
+        record("nasfs", phase, profile, size, run, "get", metrics,
                "xchacha20poly1305 secretstream")
 
-    def measure_sftp(size, run, source, output):
+    def measure_sftp(size, run, source, output, directory):
+        prepared = args.phase == "transfer"
+        phase = "sftp-prepared-transfer" if prepared else "end-to-end"
+        encrypted = directory / "sftp-encrypted"
+        downloaded = directory / "sftp-downloaded"
         for cipher, mac in SFTP_PROFILES:
-            upload = (f"put -f {sftp_path(source)} {remote}/partial\n"
+            key = secrets.token_hex(32)
+            iv = secrets.token_hex(16)
+            mac_key = secrets.token_bytes(32)
+            openssl = ["openssl", "enc", "-aes-256-ctr", "-nosalt", "-K", key, "-iv", iv]
+            upload = (f"put -f {sftp_path(encrypted)} {remote}/partial\n"
                       f"rename {remote}/partial {remote}/data\n")
-            download = f"get {remote}/data {sftp_path(output)}\n"
-            for direction, lines in (("put", upload), ("get", download)):
-                metrics, result = measure(lambda: sftp(lines, cipher, mac),
-                                          lambda: cpu(args.sftp_cpu), size)
+            download = f"get {remote}/data {sftp_path(downloaded)}\n"
+
+            def encrypt():
+                command([*openssl, "-in", str(source), "-out", str(encrypted)])
+                return ciphertext_mac(encrypted, mac_key)
+
+            def verify_and_decrypt(tag):
+                if not hmac.compare_digest(ciphertext_mac(downloaded, mac_key), tag):
+                    raise RuntimeError("SFTP ciphertext did not match the client MAC")
+                command([*openssl, "-d", "-in", str(downloaded), "-out", str(output)])
+
+            tag = encrypt() if prepared else None
+
+            def put():
+                nonlocal tag
+                if not prepared:
+                    tag = encrypt()
+                return sftp(upload, cipher, mac)
+
+            def get():
+                result = sftp(download, cipher, mac)
+                if not prepared:
+                    verify_and_decrypt(tag)
+                return result
+
+            for direction, transfer in (("put", put), ("get", get)):
+                metrics, result = measure(transfer, lambda: cpu(args.sftp_cpu), size)
                 negotiated = re.findall(r"kex: (.+? cipher: .+)", result.stderr)
                 if len(negotiated) != 2 or any(f"cipher: {cipher} " not in line
                                                 for line in negotiated):
                     raise RuntimeError("OpenSSH negotiated an unexpected cipher")
                 if mac and any(f"MAC: {mac} " not in line for line in negotiated):
                     raise RuntimeError("OpenSSH negotiated an unexpected MAC")
-                record("sftp", cipher, size, run, direction, metrics, " | ".join(negotiated))
+                record("sftp", phase, cipher, size, run, direction, metrics,
+                       " | ".join(negotiated))
+            if prepared:
+                verify_and_decrypt(tag)
             same_bytes(source, output)
             sftp(f"rm {remote}/data\n")
 
@@ -191,19 +244,14 @@ def main():
         for size in args.sizes:
             with tempfile.TemporaryDirectory(prefix="nasfs-benchmark-") as root:
                 directory = Path(root)
-                source, cipher_input, output = (directory / name for name in
-                                                ("source", "ciphertext", "output"))
+                source, output = directory / "source", directory / "output"
                 with source.open("wb") as stream:
                     for offset in range(0, size, 1048576):
                         stream.write(os.urandom(min(1048576, size - offset)))
-                if compare:
-                    command(["openssl", "enc", "-aes-256-ctr", "-nosalt",
-                             "-K", secrets.token_hex(32), "-iv", secrets.token_hex(16),
-                             "-in", str(source), "-out", str(cipher_input)])
                 for run in range(1, args.runs + 1):
                     measure_nasfs(size, run, source, output, directory)
                     if compare:
-                        measure_sftp(size, run, cipher_input, output)
+                        measure_sftp(size, run, source, output, directory)
                     for journal in (directory / "put.journal", directory / "get.journal"):
                         journal.unlink(missing_ok=True)
     finally:
@@ -216,14 +264,15 @@ def main():
 
     groups = {}
     for row in samples:
-        key = tuple(row[field] for field in ("tool", "profile", "bytes", "direction"))
+        key = tuple(row[field] for field in ("tool", "phase", "profile", "bytes", "direction"))
         groups.setdefault(key, []).append(row)
 
     summary = []
-    for (tool, profile, size, direction), rows in groups.items():
+    for (tool, phase, profile, size, direction), rows in groups.items():
         times = sorted(row["seconds"] for row in rows)
-        summary.append(dict(tool=tool, profile=profile, bytes=size, direction=direction,
-                            runs=len(rows), p95_seconds=times[math.ceil(len(times) * .95) - 1],
+        summary.append(dict(tool=tool, phase=phase, profile=profile, bytes=size,
+                            direction=direction, runs=len(rows),
+                            p50_seconds=statistics.median(times), p95_seconds=times[math.ceil(len(times) * .95) - 1],
                             median_mib_per_second=statistics.median(
                                 row["mib_per_second"] for row in rows),
                             median_nas_cpu_seconds_per_gib=statistics.median(
