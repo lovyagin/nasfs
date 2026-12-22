@@ -796,24 +796,28 @@ void process_session_frames(client_session_t* session) {
             session->recv_length - (size_t)consumed);
     session->recv_length -= (size_t)consumed;
   }
-  if (!session->read_paused && nasfs_file_service_at_capacity(session)) {
-    uv_read_stop((uv_stream_t*)&session->handle);
-    session->read_paused = 1;
-  }
+  if (nasfs_file_service_at_capacity(session)) session_pause_read(session);
+}
+
+void session_pause_read(client_session_t* session) {
+  if (session->read_paused || session->state == SESSION_STATE_ERROR) return;
+  uv_read_stop((uv_stream_t*)&session->handle);
+  session->read_paused = 1;
 }
 
 void session_resume_read(client_session_t* session) {
-  if (session->read_paused && session->state != SESSION_STATE_ERROR) {
-    process_session_frames(session);
-    if (session->state != SESSION_STATE_ERROR &&
-        !nasfs_file_service_at_capacity(session)) {
-      session->read_paused = 0;
-      if (uv_read_start((uv_stream_t*)&session->handle, session_alloc_buffer,
-                        session_on_read) < 0) {
-        session_close((uv_handle_t*)&session->handle);
-      }
-    }
-  }
+  if (!session->read_paused || session->state == SESSION_STATE_ERROR ||
+      nasfs_file_service_draining(session))
+    return;
+  process_session_frames(session);
+  if (session->state == SESSION_STATE_ERROR ||
+      nasfs_file_service_draining(session) ||
+      nasfs_file_service_at_capacity(session))
+    return;
+  session->read_paused = 0;
+  if (uv_read_start((uv_stream_t*)&session->handle, session_alloc_buffer,
+                    session_on_read) < 0)
+    session_close((uv_handle_t*)&session->handle);
 }
 
 static void session_on_read(uv_stream_t* stream, ssize_t nread,

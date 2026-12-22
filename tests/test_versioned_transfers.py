@@ -42,6 +42,42 @@ def put(source, name, **env):
     return match[1].decode()
 
 
+def wait_for_fsync(marker, process):
+    deadline = time.monotonic() + 10
+    while not marker.exists():
+        assert process.poll() is None, process.communicate()
+        assert time.monotonic() < deadline, "test fsync was not reached"
+        time.sleep(0.02)
+
+
+if sys.argv[2:3] == ["checkpoint-backpressure"]:
+    source = ROOT / "backpressure-source"
+    with source.open("wb") as file:
+        file.truncate(128 * 1024 * 1024)
+    marker = ROOT / "backpressure.entered"
+    gate = ROOT / "backpressure.gate"
+    output = ROOT / "backpressure-output"
+    journal = ROOT / "backpressure.checkpoint"
+    env = dict(os.environ, NASFS_BLOCK_SIZE=str(1024 * 1024))
+    with subprocess.Popen(
+        [CLIENT, "put-resume", str(journal), str(source), "backpressure"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    ) as process:
+        try:
+            wait_for_fsync(marker, process)
+            # The sender has over 64 MiB (the server receive-buffer limit)
+            # still to send while the server is synchronizing the checkpoint.
+            time.sleep(2.2)
+            assert process.poll() is None, process.communicate()
+        finally:
+            gate.touch()
+        _, stderr = process.communicate(timeout=20)
+        assert process.returncode == 0, stderr
+    run("get", "backpressure", output)
+    subprocess.run(["cmp", source, output], check=True)
+    sys.exit(0)
+
+
 if sys.argv[2:3] == ["slow-preparation"]:
     source = ROOT / "first.bin"
     replacement = ROOT / "second.bin"
@@ -58,11 +94,7 @@ if sys.argv[2:3] == ["slow-preparation"]:
             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ) as process:
             try:
-                deadline = time.monotonic() + 8
-                while not marker.exists():
-                    assert process.poll() is None, process.communicate()
-                    assert time.monotonic() < deadline, "upload journal fsync was not reached"
-                    time.sleep(0.02)
+                wait_for_fsync(marker, process)
                 if name == "parent-changed":
                     # MaxConn=1 also verifies that the RESOLVE connection was freed.
                     version = put(replacement, name)

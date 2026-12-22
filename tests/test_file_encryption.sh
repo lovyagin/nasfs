@@ -75,6 +75,14 @@ if [[ $(uname -s) == Linux ]]; then
     start_integration_server "$TEST_ROOT/preparation.conf"
     python3 -B "$ROOT_DIR/tests/test_versioned_transfers.py" "$CLIENT_BIN" \
         slow-preparation "$preload"
+
+    stop_integration_server
+    LD_PRELOAD="$preload" NASFS_TEST_BLOCK_FSYNC=".attempt." \
+        NASFS_TEST_FSYNC_GATE="$TEST_ROOT/backpressure.gate" \
+        NASFS_TEST_FSYNC_MARKER="$TEST_ROOT/backpressure.entered" \
+        start_integration_server "$config"
+    python3 -B "$ROOT_DIR/tests/test_versioned_transfers.py" "$CLIENT_BIN" \
+        checkpoint-backpressure
 fi
 
 # A deliberately small logical quota blocks publication.
