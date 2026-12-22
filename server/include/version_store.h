@@ -6,6 +6,7 @@
 #define NASFS_VERSION_STORE_H
 
 #include <sqlite3.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <uv.h>
 
@@ -26,7 +27,7 @@ typedef struct {
   int directory;
   int lock;
   int64_t quota;
-  int64_t reserved_bytes;
+  _Atomic int64_t reserved_bytes;
   int64_t retention;
   int64_t attempt_retention;
 } nasfs_version_store_t;
@@ -63,7 +64,10 @@ int nasfs_version_open(nasfs_version_store_t* store, const uint8_t id[16],
  * @return 0 on success, UV_ENOSPC at quota, or a negative error.
  */
 int nasfs_version_reserve(nasfs_version_store_t* store, int64_t size);
-/** Release a matching reservation which has not been consumed by publish. */
+/**
+ * Release a matching reservation which has not been consumed by publish.
+ * Safe on the event loop while a worker holds the catalog mutex.
+ */
 void nasfs_version_release(nasfs_version_store_t* store, int64_t size);
 /**
  * Create a private staging file and copy its basename into @p name.

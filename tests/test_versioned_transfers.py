@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from test_transfer_recovery import GET_DATA, GET_DONE, PUT_DATA, PUT_DONE, PUT_RESULT, interrupt_transfer
+from test_transfer_recovery import AUTH_ACK, GET_DATA, GET_DONE, PUT_DATA, PUT_DONE, PUT_RESULT, interrupt_transfer
 
 
 CLIENT = os.path.abspath(sys.argv[1])
@@ -42,6 +42,136 @@ def put(source, name, **env):
     return match[1].decode()
 
 
+def wait_for_fsync(marker, process):
+    deadline = time.monotonic() + 10
+    while not marker.exists():
+        assert process.poll() is None, process.communicate()
+        assert time.monotonic() < deadline, "test fsync was not reached"
+        time.sleep(0.02)
+
+
+if sys.argv[2:3] == ["quota-cancellation"]:
+    source = ROOT / "quota-empty"
+    source.touch()
+    marker = ROOT / "quota.entered"
+    gate = ROOT / "quota.gate"
+    publisher = None
+    abandoned = None
+
+    def hold_publication():
+        global publisher, abandoned
+        (abandoned,) = CATALOG.glob(".attempt.*")
+        publisher = subprocess.Popen(
+            [CLIENT, "put", str(source), "quota-publisher"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        wait_for_fsync(marker, publisher)
+
+    try:
+        interrupt_transfer(
+            CLIENT, ["put", str(source), "quota-cancelled"], PORT,
+            "put", PUT_DONE, signal.SIGTERM, on_pause=hold_publication,
+        )
+        deadline = time.monotonic() + 5
+        while abandoned.exists():
+            assert time.monotonic() < deadline, "abandoned staging was not removed"
+            time.sleep(0.02)
+        # Publication still holds the catalog mutex. An independent client
+        # must nevertheless finish its handshake and receive AUTH_ACK.
+        interrupt_transfer(
+            CLIENT, ["resolve", "quota-publisher"], PORT,
+            "get", AUTH_ACK, signal.SIGTERM,
+        )
+    finally:
+        gate.touch()
+        if publisher is not None:
+            _, stderr = publisher.communicate(timeout=10)
+            assert publisher.returncode == 0, stderr
+    put(source, "quota-after-cancel")
+    over = run("put", source, "quota-over", expected=1)
+    assert b"quota exceeded" in over.stderr, over.stderr
+    sys.exit(0)
+
+
+if sys.argv[2:3] == ["checkpoint-backpressure"]:
+    source = ROOT / "backpressure-source"
+    with source.open("wb") as file:
+        file.truncate(128 * 1024 * 1024)
+    marker = ROOT / "backpressure.entered"
+    gate = ROOT / "backpressure.gate"
+    output = ROOT / "backpressure-output"
+    journal = ROOT / "backpressure.checkpoint"
+    env = dict(os.environ, NASFS_BLOCK_SIZE=str(1024 * 1024))
+    with subprocess.Popen(
+        [CLIENT, "put-resume", str(journal), str(source), "backpressure"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    ) as process:
+        try:
+            wait_for_fsync(marker, process)
+            # The sender has over 64 MiB (the server receive-buffer limit)
+            # still to send while the server is synchronizing the checkpoint.
+            time.sleep(2.2)
+            assert process.poll() is None, process.communicate()
+        finally:
+            gate.touch()
+        _, stderr = process.communicate(timeout=20)
+        assert process.returncode == 0, stderr
+    run("get", "backpressure", output)
+    subprocess.run(["cmp", source, output], check=True)
+    sys.exit(0)
+
+
+if sys.argv[2:3] == ["slow-preparation"]:
+    source = ROOT / "first.bin"
+    replacement = ROOT / "second.bin"
+    server_log = ROOT / "logs" / "server.log"
+
+    def disconnected():
+        return server_log.read_text().count("Closing session for client.")
+
+    def await_disconnect(previous):
+        deadline = time.monotonic() + 0.8
+        while disconnected() <= previous:
+            assert time.monotonic() < deadline, "server did not observe the released connection"
+            time.sleep(0.01)
+
+    for name in ("slow-preparation", "parent-changed"):
+        previous = disconnected()
+        put(source, name)
+        await_disconnect(previous)
+        previous = disconnected()
+        journal = ROOT / f"{name}.journal"
+        gate = ROOT / f"{name}.gate"
+        marker = ROOT / f"{name}.entered"
+        env = dict(os.environ, LD_PRELOAD=sys.argv[3],
+                   NASFS_TEST_BLOCK_FSYNC=".nasfs-download.",
+                   NASFS_TEST_FSYNC_GATE=str(gate), NASFS_TEST_FSYNC_MARKER=str(marker))
+        with subprocess.Popen(
+            [CLIENT, "put-resume", str(journal), str(source), name],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as process:
+            try:
+                wait_for_fsync(marker, process)
+                await_disconnect(previous)
+                if name == "parent-changed":
+                    version = put(replacement, name)
+                time.sleep(2.2)  # Server ClientTimeout is one second.
+            finally:
+                gate.touch()
+            stdout, stderr = process.communicate(timeout=10)
+        output = ROOT / f"{name}.output"
+        if name == "parent-changed":
+            assert process.returncode == 1 and b"version conflict" in stderr, (stdout, stderr)
+            assert resolve(name)[1] == version
+            run("get", name, output)
+            assert output.read_bytes() == replacement.read_bytes()
+        else:
+            assert process.returncode == 0, (stdout, stderr)
+            run("get", name, output)
+            assert output.read_bytes() == source.read_bytes()
+    sys.exit(0)
+
+
 if len(sys.argv) > 2 and sys.argv[2] == "crash-checkpoint":
     journal = ROOT / "crash.checkpoint"
     source = ROOT / "crash-source"
@@ -62,7 +192,7 @@ if len(sys.argv) > 2 and sys.argv[2] == "crash-checkpoint":
     interrupt_transfer(CLIENT, ["put-resume", str(journal), str(source), "crash.bin"],
                        PORT, "put", PUT_DATA, signal.SIGKILL,
                        int(os.environ["NASFS_VERSION_TEST_SERVER_PID"]),
-                       occurrence=4, on_pause=await_checkpoint)
+                       occurrence=4, on_pause=await_checkpoint, reconnect=True)
     assert not list(ROOT.glob(".nasfs-client.*/.nasfs-download.*"))
     sys.exit(0)
 
@@ -169,7 +299,7 @@ def competing_resume():
     assert b"Upload attempt unavailable" in wrong_owner.stderr
 
 interrupt_transfer(CLIENT, resumable_args, PORT, "put", PUT_DATA, signal.SIGTERM,
-                   occurrence=5, on_pause=competing_resume)
+                   occurrence=5, on_pause=competing_resume, reconnect=True)
 assert journal.stat().st_mode & 0o077 == 0
 deadline = time.monotonic() + 5
 while True:
@@ -194,6 +324,22 @@ run("get", resume_name, output)
 assert output.read_bytes() == expected_bytes
 run("get", name, output)
 assert output.read_bytes() == first.read_bytes()
+
+# Different spellings of a GET journal must not create ciphertext at the
+# destination, including when neither spelling has an existing inode.
+alias_output = ROOT / "alias-output"
+alias_directory = ROOT / "alias-directory"
+alias_directory.symlink_to(ROOT, target_is_directory=True)
+for path in (str(ROOT) + "/./alias-output", str(alias_directory / "alias-output")):
+    failure = run("get-resume", path, *committed, alias_output, expected=1)
+    assert b"checkpoint" in failure.stderr, failure.stderr
+    assert not alias_output.exists()
+alias_output.write_bytes(b"existing destination")
+alias_checkpoint = ROOT / "alias-checkpoint"
+os.link(alias_output, alias_checkpoint)
+failure = run("get-resume", alias_checkpoint, *committed, alias_output, expected=1)
+assert b"checkpoint" in failure.stderr, failure.stderr
+assert alias_output.read_bytes() == alias_checkpoint.read_bytes() == b"existing destination"
 
 # The client keeps only verified ciphertext in its local GET journal. A
 # subsequent invocation verifies the prefix and requests the same version tail.

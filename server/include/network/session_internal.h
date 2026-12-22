@@ -8,6 +8,7 @@ int session_send_frame(client_session_t* session, nasfs_cmd_type_t type,
                        const uint8_t* payload, size_t payload_len, int encrypt);
 void session_finish_close(client_session_t* session);
 void process_session_frames(client_session_t* session);
+void session_pause_read(client_session_t* session);
 void session_resume_read(client_session_t* session);
 
 #endif

@@ -68,6 +68,35 @@ if [[ $(uname -s) == Linux ]]; then
     grep -Fq 'PUT: Write failed: short write' "$LOG_DIR/server.log"
     "$CLIENT_BIN" get crash.bin "$TEST_ROOT/short-write-output"
     cmp "$TEST_ROOT/crash-source" "$TEST_ROOT/short-write-output"
+
+    stop_integration_server
+    cp "$config" "$TEST_ROOT/preparation.conf"
+    printf 'ClientTimeout 1\n' >> "$TEST_ROOT/preparation.conf"
+    start_integration_server "$TEST_ROOT/preparation.conf"
+    python3 -B "$ROOT_DIR/tests/test_versioned_transfers.py" "$CLIENT_BIN" \
+        slow-preparation "$preload"
+
+    stop_integration_server
+    LD_PRELOAD="$preload" NASFS_TEST_BLOCK_FSYNC=".attempt." \
+        NASFS_TEST_FSYNC_GATE="$TEST_ROOT/backpressure.gate" \
+        NASFS_TEST_FSYNC_MARKER="$TEST_ROOT/backpressure.entered" \
+        start_integration_server "$config"
+    python3 -B "$ROOT_DIR/tests/test_versioned_transfers.py" "$CLIENT_BIN" \
+        checkpoint-backpressure
+
+    stop_integration_server
+    quota_storage="$TEST_ROOT/quota-storage"
+    (umask 077; mkdir "$quota_storage")
+    cp "$config" "$TEST_ROOT/quota-cancellation.conf"
+    printf 'StorageDir %s\nVersionQuotaBytes 576\n' "$quota_storage" \
+        >> "$TEST_ROOT/quota-cancellation.conf"
+    LD_PRELOAD="$preload" NASFS_TEST_BLOCK_FSYNC=".nasfs-versions" \
+        NASFS_TEST_FSYNC_GATE="$TEST_ROOT/quota.gate" \
+        NASFS_TEST_FSYNC_MARKER="$TEST_ROOT/quota.entered" \
+        start_integration_server "$TEST_ROOT/quota-cancellation.conf"
+    NASFS_VERSION_TEST_STORAGE="$quota_storage" \
+        python3 -B "$ROOT_DIR/tests/test_versioned_transfers.py" "$CLIENT_BIN" \
+            quota-cancellation
 fi
 
 # A deliberately small logical quota blocks publication.

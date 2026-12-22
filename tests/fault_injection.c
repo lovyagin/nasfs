@@ -58,6 +58,19 @@ static int matches_file(uv_file fd, const char* setting) {
   return name && strncmp(name + 1, expected, strlen(expected)) == 0;
 }
 
+int fsync(int fd) {
+  const char* gate = getenv("NASFS_TEST_FSYNC_GATE");
+  const char* marker = getenv("NASFS_TEST_FSYNC_MARKER");
+  if (gate && marker && matches_file(fd, "NASFS_TEST_BLOCK_FSYNC") &&
+      access(gate, F_OK) != 0) {
+    int ready = open(marker, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+    if (ready < 0 || close(ready) != 0) abort();
+    const struct timespec pause = {.tv_nsec = 10000000};
+    while (access(gate, F_OK) != 0) nanosleep(&pause, NULL);
+  }
+  return (int)syscall(SYS_fsync, fd);
+}
+
 int fstatfs(int fd, struct statfs* fs) {
   typedef int (*statfs_fn)(int, struct statfs*);
   statfs_fn actual = (statfs_fn)dlsym(RTLD_NEXT, "fstatfs");

@@ -93,7 +93,8 @@ def interrupt_transfer(client, args, upstream_port, direction, command, sig,
                        server_pid=None, corrupt=False, occurrence=1, cwd=None,
                        before_forward=None, on_pause=None, forbid=(),
                        wait_for_remote_close=False,
-                       slow_frame_seconds=0, stall_partial=False, accepted_codes=None):
+                       slow_frame_seconds=0, stall_partial=False, accepted_codes=None,
+                       reconnect=False):
     observed = []
     reached = threading.Event()
     stop = threading.Event()
@@ -112,6 +113,25 @@ def interrupt_transfer(client, args, upstream_port, direction, command, sig,
             stderr=subprocess.PIPE
         ) as child:
             try:
+                if reconnect:
+                    # Forward the initial connection until the client releases
+                    # it after RESOLVE. Transfer interception starts on reconnect.
+                    with listener.accept()[0] as peer, socket.create_connection(
+                        ("127.0.0.1", upstream_port), timeout=10
+                    ) as upstream:
+                        first = threading.Thread(
+                            target=relay,
+                            args=(peer, upstream, None, reached, stop, observed,
+                                  False, 1, None, 0, False),
+                        )
+                        first.start()
+                        try:
+                            relay(upstream, peer, None, reached, stop, None,
+                                  False, 1, None, 0, False)
+                        finally:
+                            with suppress(OSError):
+                                peer.shutdown(socket.SHUT_RDWR)
+                            first.join()
                 with listener.accept()[0] as peer, socket.create_connection(
                     ("127.0.0.1", upstream_port), timeout=10
                 ) as upstream:

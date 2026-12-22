@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <oqs/oqs.h>
 #include <pthread.h>
 #include <signal.h>
@@ -44,6 +45,9 @@
 #include "pake.h"
 #include "protocol.h"
 
+_Static_assert(sizeof(off_t) >= sizeof(int64_t),
+               "NASFS requires 64-bit file offsets");
+
 #define CLIENT_INITIAL_BUFFER 16384
 #define CLIENT_MAX_RECV_BUFFER (64 * 1024 * 1024)
 
@@ -67,6 +71,7 @@ typedef struct {
   const char* remote_filename;
   char* download_parent;
   const char* download_name;
+  const char* download_checkpoint_name;
   const char* checkpoint;
   FILE* index_file;
   uint8_t* parity[NASFS_ECC_MAX_PARITY];
@@ -92,6 +97,7 @@ typedef struct {
   int resume_fd;
   int spooling;
   int download_directory;
+  int download_checkpoint_directory;
   int download_staging;
   int download_had_destination;
   int put_ack_pending;
@@ -129,6 +135,12 @@ typedef struct {
 
   /* Connection and loop state */
   uv_loop_t* loop;
+  uv_tcp_t sockets[2];
+  uv_tcp_t* socket;
+  uv_connect_t connect_request;
+  struct sockaddr_in destination;
+  int preparing_upload;
+  int resume_after_auth;
 
   uint8_t* client_recv_buffer;
   size_t client_recv_length;
@@ -210,6 +222,7 @@ static void send_put_req(uv_stream_t* stream);
 static void send_get_req(uv_stream_t* stream);
 static void start_next_operation(uv_stream_t* stream);
 static int begin_upload_journal(nasfs_client_t* client, const char* path);
+static void connect_to_server(nasfs_client_t* client);
 
 static int read_master_salt(int dir, uint8_t salt[crypto_pwhash_SALTBYTES]) {
   int fd = openat(dir, "master.salt", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
@@ -725,26 +738,32 @@ static void discard_download(nasfs_client_t* client) {
     close(client->transfer.download_directory);
     client->transfer.download_directory = -1;
   }
+  if (client->transfer.download_checkpoint_directory >= 0) {
+    close(client->transfer.download_checkpoint_directory);
+    client->transfer.download_checkpoint_directory = -1;
+  }
   free(client->transfer.download_parent);
   client->transfer.download_parent = NULL;
 }
 
-static int prepare_download(nasfs_client_t* client) {
-  const char* slash = strrchr(client->transfer.local_filename, '/');
-  const char* name = slash ? slash + 1 : client->transfer.local_filename;
-  if (!*name) {
+static int open_parent(const char* path, char** parent, const char** name) {
+  const char* slash = strrchr(path, '/');
+  *name = slash ? slash + 1 : path;
+  if (!**name) {
     errno = EINVAL;
     return -1;
   }
-  client->transfer.download_parent =
-      slash ? strndup(client->transfer.local_filename,
-                      (size_t)(name - client->transfer.local_filename))
-            : strdup(".");
-  if (!client->transfer.download_parent) return -1;
-  client->transfer.download_directory = open(
-      client->transfer.download_parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (client->transfer.download_directory < 0) return -1;
-  client->transfer.download_name = name;
+  *parent = slash ? strndup(path, (size_t)(*name - path)) : strdup(".");
+  if (!*parent) return -1;
+  return open(*parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+static int prepare_download(nasfs_client_t* client) {
+  client_transfer_t* transfer = &client->transfer;
+  transfer->download_directory =
+      open_parent(transfer->local_filename, &transfer->download_parent,
+                  &transfer->download_name);
+  if (transfer->download_directory < 0) return -1;
   client->transfer.download_had_destination =
       fstatat(client->transfer.download_directory,
               client->transfer.download_name,
@@ -986,7 +1005,16 @@ static int publish_download(nasfs_client_t* client) {
   return 0;
 }
 
+static int valid_io_range(int64_t offset, size_t length) {
+  if (offset >= 0 && length <= SSIZE_MAX &&
+      (uint64_t)length <= (uint64_t)(INT64_MAX - offset))
+    return 1;
+  errno = EOVERFLOW;
+  return 0;
+}
+
 static int read_at(int fd, void* data, size_t len, int64_t offset) {
+  if (!valid_io_range(offset, len)) return -1;
   uint8_t* bytes = data;
   while (len) {
     ssize_t n = pread(fd, bytes, len, (off_t)offset);
@@ -1000,6 +1028,7 @@ static int read_at(int fd, void* data, size_t len, int64_t offset) {
 }
 
 static int write_at(int fd, const void* data, size_t len, int64_t offset) {
+  if (!valid_io_range(offset, len)) return -1;
   const uint8_t* bytes = data;
   while (len) {
     ssize_t n = pwrite(fd, bytes, len, (off_t)offset);
@@ -1182,15 +1211,32 @@ static const uint8_t download_journal_magic[8] = {'N', 'A', 'S', 'G',
 
 static int load_download_journal(nasfs_client_t* client) {
   client_transfer_t* transfer = &client->transfer;
-  int fd =
-      open(transfer->checkpoint, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  char* parent = NULL;
+  int directory = open_parent(transfer->checkpoint, &parent,
+                              &transfer->download_checkpoint_name);
+  free(parent);
+  if (directory < 0) return -1;
+  transfer->download_checkpoint_directory = directory;
+  struct stat checkpoint_parent, output_parent;
+  if (fstat(directory, &checkpoint_parent) < 0 ||
+      fstat(transfer->download_directory, &output_parent) < 0)
+    return -1;
+  if (same_download_entry(&checkpoint_parent, &output_parent) &&
+      strcmp(transfer->download_checkpoint_name, transfer->download_name) ==
+          0) {
+    errno = EINVAL;
+    return -1;
+  }
+  int fd = openat(directory, transfer->download_checkpoint_name,
+                  O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return errno == ENOENT ? 0 : -1;
 
   struct stat st;
   int rc = -1;
   uint8_t prefix[DOWNLOAD_JOURNAL_DATA];
-  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
-      (st.st_mode & 077u) || !private_download_entry(fd, &st) ||
+  if (fstat(fd, &st) < 0 || st.st_size < 0 || !S_ISREG(st.st_mode) ||
+      st.st_uid != geteuid() || (st.st_mode & 077u) ||
+      !private_download_entry(fd, &st) ||
       (transfer->download_had_destination &&
        same_download_entry(&st, &transfer->download_initial_destination)) ||
       flock(fd, LOCK_EX | LOCK_NB) < 0)
@@ -1256,11 +1302,32 @@ static int prepare_download_journal(nasfs_client_t* client,
   if (!transfer->checkpoint || transfer->journal_end) return 0;
   int fd = transfer->resume_fd;
   if (fd < 0) {
-    fd = open(transfer->checkpoint,
-              O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    fd = openat(transfer->download_checkpoint_directory,
+                transfer->download_checkpoint_name,
+                O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
     transfer->resume_fd = fd;
     if (flock(fd, LOCK_EX | LOCK_NB) < 0) return -1;
+
+    // On a case-folding filesystem two previously absent spellings can name
+    // the same entry. Verify the empty file before writing any journal bytes.
+    struct stat destination, journal;
+    if (fstat(fd, &journal) < 0) return -1;
+    if (fstatat(transfer->download_directory, transfer->download_name,
+                &destination, AT_SYMLINK_NOFOLLOW) == 0) {
+      if (same_download_entry(&journal, &destination)) {
+        struct stat named;
+        int directory = transfer->download_checkpoint_directory;
+        const char* name = transfer->download_checkpoint_name;
+        if (fstatat(directory, name, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+            same_download_entry(&journal, &named))
+          (void)unlinkat(directory, name, 0);
+        errno = EINVAL;
+        return -1;
+      }
+    } else if (errno != ENOENT) {
+      return -1;
+    }
   }
   uint8_t prefix[DOWNLOAD_JOURNAL_DATA];
   memcpy(prefix, download_journal_magic, sizeof(download_journal_magic));
@@ -1596,7 +1663,10 @@ static int replay_download_prefix(uv_stream_t* stream) {
         nasfs_version_hash_block(transfer->header.hash, bytes, meta.size,
                                  hash) < 0 ||
         sodium_memcmp(hash, meta.hash, sizeof(hash)) != 0) {
-      (void)ftruncate(transfer->resume_fd, (off_t)offset);
+      if (ftruncate(transfer->resume_fd, (off_t)offset) < 0)
+        client_message(client, NASFS_CLIENT_ERROR,
+                       "Cannot truncate download checkpoint: %s\n",
+                       strerror(errno));
       rc = -1;
       break;
     }
@@ -1692,6 +1762,30 @@ static int verify_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
   return publish_download(client);
 }
 
+static void prepare_disconnected_upload(uv_handle_t* handle) {
+  nasfs_client_t* client = handle->data;
+  if (!uv_is_closing((uv_handle_t*)client->socket))
+    send_put_req((uv_stream_t*)client->socket);
+}
+
+static void disconnect_for_upload(uv_stream_t* stream) {
+  nasfs_client_t* client = stream->data;
+  uv_tcp_t* next =
+      &client->sockets[client->socket == &client->sockets[0] ? 1 : 0];
+  int rc = uv_tcp_init(client->loop, next);
+  if (rc < 0) {
+    close_connection((uv_handle_t*)stream);
+    return;
+  }
+  next->data = client;
+  client->socket = next;
+  client->idle_timer.data = next;
+  if (client->interrupt_watcher.data) client->interrupt_watcher.data = next;
+  if (client->terminate_watcher.data) client->terminate_watcher.data = next;
+  client->preparing_upload = 1;
+  uv_close((uv_handle_t*)stream, prepare_disconnected_upload);
+}
+
 static void start_resolved_operation(uv_stream_t* stream,
                                      const nasfs_frame_t* frame) {
   nasfs_client_t* client = stream->data;
@@ -1727,7 +1821,10 @@ static void start_resolved_operation(uv_stream_t* stream,
            sizeof(transfer->header.id));
     memcpy(transfer->header.parent, transfer->version.digest,
            sizeof(transfer->header.parent));
-    send_put_req(stream);
+    if (transfer->checkpoint)
+      disconnect_for_upload(stream);
+    else
+      send_put_req(stream);
     return;
   }
   if (frame->payload_len == 0) {
@@ -1769,6 +1866,7 @@ static void start_next_operation(uv_stream_t* stream) {
   transfer->local_fd = -1;
   transfer->resume_fd = -1;
   transfer->download_directory = -1;
+  transfer->download_checkpoint_directory = -1;
   transfer->download_staging = -1;
 
   if (client->batch_idx >= client->batch_count) {
@@ -1885,7 +1983,8 @@ static void on_client_timeout(uv_timer_t* timer) {
     close_connection(timer->data);
     return;
   }
-  if (uv_now(timer->loop) - client->last_activity >= 30000) {
+  if (!client->preparing_upload &&
+      uv_now(timer->loop) - client->last_activity >= 30000) {
     client_message(client, NASFS_CLIENT_ERROR, "Connection idle timeout\n");
     close_connection(timer->data);
   }
@@ -2056,7 +2155,16 @@ static void on_local_read(uv_fs_t* req) {
         close_connection((uv_handle_t*)stream);
         goto cleanup;
       }
-      send_resume_request(stream);
+      client->preparing_upload = 0;
+      client->resume_after_auth = 1;
+      client->client_recv_length = 0;
+      client->is_secure = 0;
+      client->auth_state = AUTH_NOT_STARTED;
+      free(client->negotiated_kex_algorithm);
+      free(client->negotiated_cipher_algorithm);
+      client->negotiated_kex_algorithm = NULL;
+      client->negotiated_cipher_algorithm = NULL;
+      connect_to_server(client);
     } else {
       send_command(stream, NASFS_CMD_PUT_DONE, proof, sizeof(proof), 1);
     }
@@ -2375,7 +2483,12 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
                 break;
               }
               client->auth_state = AUTH_COMPLETE;
-              start_next_operation(stream);
+              if (client->resume_after_auth) {
+                client->resume_after_auth = 0;
+                send_resume_request(stream);
+              } else {
+                start_next_operation(stream);
+              }
               break;
             case NASFS_CMD_PUT_ACK:
               if (transfer->current_op != NASFS_CLIENT_PUT ||
@@ -2583,6 +2696,21 @@ static void on_connect(uv_connect_t* req, int status) {
   }
 }
 
+static void connect_to_server(nasfs_client_t* client) {
+  client->last_activity = uv_now(client->loop);
+  int rc =
+      uv_tcp_connect(&client->connect_request, client->socket,
+                     (const struct sockaddr*)&client->destination, on_connect);
+  if (rc < 0) {
+    client_message(client, NASFS_CLIENT_ERROR,
+                   "Connection submission failed: %s\n", uv_strerror(rc));
+    close_connection((uv_handle_t*)client->socket);
+  } else {
+    client_message(client, NASFS_CLIENT_INFO, "Connecting to %s:%d...\n",
+                   client->options->ip, client->options->port);
+  }
+}
+
 int nasfs_client_run(const nasfs_client_options_t* options,
                      const nasfs_client_request_t* requests,
                      nasfs_client_result_t* output, size_t count) {
@@ -2634,6 +2762,7 @@ int nasfs_client_run(const nasfs_client_options_t* options,
   transfer->local_fd = -1;
   transfer->resume_fd = -1;
   transfer->download_directory = -1;
+  transfer->download_checkpoint_directory = -1;
   transfer->download_staging = -1;
   int return_code = 1;
   if (transferring) {
@@ -2711,8 +2840,8 @@ int nasfs_client_run(const nasfs_client_options_t* options,
   int rc = uv_loop_init(&event_loop);
   if (rc < 0) goto cleanup;
   client->loop = &event_loop;
-  uv_tcp_t socket;
-  rc = uv_tcp_init(client->loop, &socket);
+  client->socket = &client->sockets[0];
+  rc = uv_tcp_init(client->loop, client->socket);
   if (rc < 0) {
     client_message(client, NASFS_CLIENT_ERROR,
                    "TCP initialization failed: %s\n", uv_strerror(rc));
@@ -2720,44 +2849,38 @@ int nasfs_client_run(const nasfs_client_options_t* options,
     goto cleanup;
   }
 
-  socket.data = client;
+  client->socket->data = client;
   if (options->watch_signals) {
     rc = uv_signal_init(client->loop, &client->interrupt_watcher);
     if (rc == 0) {
-      client->interrupt_watcher.data = &socket;
+      client->interrupt_watcher.data = client->socket;
       rc =
           uv_signal_start(&client->interrupt_watcher, on_client_signal, SIGINT);
     }
     if (rc == 0) rc = uv_signal_init(client->loop, &client->terminate_watcher);
     if (rc == 0) {
-      client->terminate_watcher.data = &socket;
+      client->terminate_watcher.data = client->socket;
       rc = uv_signal_start(&client->terminate_watcher, on_client_signal,
                            SIGTERM);
     }
   }
   if (rc == 0) rc = uv_timer_init(client->loop, &client->idle_timer);
   if (rc == 0) {
-    client->idle_timer.data = &socket;
+    client->idle_timer.data = client->socket;
     client->last_activity = uv_now(client->loop);
     rc = uv_timer_start(&client->idle_timer, on_client_timeout, 100, 100);
   }
 
-  struct sockaddr_in dest;
   if (rc == 0)
-    rc = uv_ip4_addr(client->options->ip, client->options->port, &dest);
-  if (rc == 0 && load_server_key(client, &dest) < 0) rc = UV_EACCES;
-  uv_connect_t connect_req;
-  if (rc == 0) {
-    rc = uv_tcp_connect(&connect_req, &socket, (const struct sockaddr*)&dest,
-                        on_connect);
-  }
+    rc = uv_ip4_addr(options->ip, options->port, &client->destination);
+  if (rc == 0 && load_server_key(client, &client->destination) < 0)
+    rc = UV_EACCES;
   if (rc < 0) {
-    client_message(client, NASFS_CLIENT_ERROR,
-                   "Connection submission failed: %s\n", uv_strerror(rc));
-    close_connection((uv_handle_t*)&socket);
+    client_message(client, NASFS_CLIENT_ERROR, "Connection setup failed: %s\n",
+                   uv_strerror(rc));
+    close_connection((uv_handle_t*)client->socket);
   } else {
-    client_message(client, NASFS_CLIENT_INFO, "Connecting to %s:%d...\n",
-                   client->options->ip, client->options->port);
+    connect_to_server(client);
   }
 
   /* An accepted fs request may outlive TCP close and still reference socket. */

@@ -126,7 +126,10 @@ static int submit_checkpoint(client_session_t* session) {
       files->sequence == files->durable_sequence || files->put_draining)
     return 0;
   files->checkpoint_pending = 1;
-  if (files->pending_fs) return 1;
+  if (files->pending_fs) {
+    session_pause_read(session);
+    return 1;
+  }
 
   checkpoint_request_t* work = malloc(sizeof(*work));
   int rc = UV_ENOMEM;
@@ -137,6 +140,7 @@ static int submit_checkpoint(client_session_t* session) {
                        on_checkpoint);
     if (!rc) {
       files->pending_fs++;
+      session_pause_read(session);
       return 1;
     }
     free(work);
@@ -303,8 +307,10 @@ static void on_published(uv_work_t* req, int status) {
   session->files.pending_fs--;
   int closing = session->state == SESSION_STATE_ERROR;
   put_result(session, result);
-  if (!closing && session->state != SESSION_STATE_ERROR)
+  if (!closing && session->state != SESSION_STATE_ERROR) {
     process_session_frames(session);
+    session_resume_read(session);
+  }
 }
 
 static void finish_put(client_session_t* session) {

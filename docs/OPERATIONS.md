@@ -22,7 +22,7 @@ cmake --build build-lint
 ctest --test-dir build-lint --output-on-failure
 ```
 
-CMake использует C11, `_POSIX_C_SOURCE=200809L` и экспортирует `compile_commands.json`. `ENABLE_DEBUG=ON` задаёт отладочные флаги. `NASFS_ENABLE_SANITIZERS=ON` включает ASan/UBSan с Clang или GCC. CMake создаёт `nasfs_common`, `nasfs_client_api`, `nasfs_server` и `nasfs_client`. Он также собирает шесть модульных тестов, `benchmark` и `nasfs_optimizer`. Установка копирует сервер, клиент, скрипт управления, конфиг и при соответствующем флаге systemd unit. Каталоги логов, PID и хранилища создаются при установке.
+Обе сборки используют C11 и `_POSIX_C_SOURCE=200809L`, а `_FILE_OFFSET_BITS=64` обеспечивает 64-битные смещения на платформах с переключаемым ABI. CMake экспортирует `compile_commands.json`. `ENABLE_DEBUG=ON` задаёт отладочные флаги. `NASFS_ENABLE_SANITIZERS=ON` включает ASan/UBSan с Clang или GCC. CMake создаёт `nasfs_common`, `nasfs_client_api`, `nasfs_server` и `nasfs_client`. Он также собирает шесть модульных тестов, `benchmark` и `nasfs_optimizer`. Установка копирует сервер, клиент, скрипт управления, конфиг и при соответствующем флаге systemd unit. Каталоги логов, PID и хранилища создаются при установке.
 
 ```sh
 ./autogen.sh
