@@ -68,11 +68,12 @@ static int corrupt_first_block(const char* storage,
 }
 
 int main(int argc, char** argv) {
-  if (argc != 4) return 1;
+  const char* port = getenv("NASFS_SERVER_PORT");
+  if (argc != 4 || !port) return 1;
   observed_t observed = {0};
   nasfs_client_options_t reader = {
       .ip = "127.0.0.1",
-      .port = atoi(getenv("NASFS_SERVER_PORT")),
+      .port = atoi(port),
       .home = getenv("HOME"),
       .kex_algorithms = "ML-KEM-512",
       .cipher_algorithms = "xchacha20poly1305",

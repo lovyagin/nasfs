@@ -1869,7 +1869,7 @@ static void start_resolved_operation(uv_stream_t* stream,
     memcpy(transfer->version.digest, frame->payload + 16,
            sizeof(transfer->version.digest));
   }
-  if (transfer->current_op == NASFS_CLIENT_PUT) {
+  if (result && transfer->current_op == NASFS_CLIENT_PUT) {
     if (transfer->batch_upload_exclusive && frame->payload_len != 0) {
       result->outcome = NASFS_CLIENT_CONFLICT;
       client_message(client, NASFS_CLIENT_ERROR,
@@ -1895,7 +1895,7 @@ static void start_resolved_operation(uv_stream_t* stream,
     return;
   }
   if (frame->payload_len == 0) {
-    if (client->read_session) {
+    if (!result) {
       client->read_status = NASFS_CLIENT_READ_NOT_FOUND;
       client->read_pending = 0;
       return;
@@ -1906,7 +1906,7 @@ static void start_resolved_operation(uv_stream_t* stream,
     close_connection((uv_handle_t*)stream);
     return;
   }
-  if (transfer->current_op == NASFS_CLIENT_RESOLVE) {
+  if (result && transfer->current_op == NASFS_CLIENT_RESOLVE) {
     result->outcome = NASFS_CLIENT_RESOLVED;
     result->version = transfer->version;
     report_event(client, NASFS_CLIENT_COMPLETED, 0);
