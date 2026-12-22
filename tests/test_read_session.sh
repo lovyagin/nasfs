@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SERVER_BIN="${NASFS_SERVER_BIN:-$ROOT_DIR/server/nasfs_server}"
+CLIENT_BIN="${NASFS_CLIENT_BIN:-$ROOT_DIR/client/nasfs_client}"
+SESSION_BIN="${NASFS_SESSION_TEST_BIN:-$ROOT_DIR/tests/test_read_session}"
+# shellcheck source-path=SCRIPTDIR
+source "$ROOT_DIR/tests/integration_helpers.sh"
+setup_integration
+
+config="$TEST_ROOT/server.conf"
+cat > "$config" <<CONFIG
+ListenAddr 127.0.0.1
+Port 0
+MaxConn 10
+LogFile $LOG_DIR/server.log
+LogLevel Info
+DaemonMode No
+PidFile $TEST_ROOT/server.pid
+StorageDir $STORAGE_DIR
+AuthMethods password
+AuthPassword test-login
+CONFIG
+
+python3 - "$TEST_ROOT" <<'PYTHON'
+from pathlib import Path
+import sys
+
+parent = Path(sys.argv[1])
+for shift in range(2):
+    (parent / str(shift)).write_bytes(bytes((i + shift) % 251 for i in range(8227)))
+PYTHON
+
+start_integration_server "$config"
+"$SESSION_BIN" "$TEST_ROOT/0" "$TEST_ROOT/1" "$STORAGE_DIR"

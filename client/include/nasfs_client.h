@@ -125,4 +125,61 @@ int nasfs_client_run(const nasfs_client_options_t* options,
                      const nasfs_client_request_t* requests,
                      nasfs_client_result_t* results, size_t count);
 
+typedef struct nasfs_client_session nasfs_client_session_t;
+typedef struct nasfs_client_file nasfs_client_file_t;
+
+typedef struct {
+  nasfs_client_version_t version;
+  uint64_t size;
+  uint32_t block_size;
+  nasfs_cipher_algo_t cipher;
+  nasfs_version_hash_t hash;
+  nasfs_ecc_profile_t ecc;
+} nasfs_client_read_info_t;
+
+typedef enum {
+  NASFS_CLIENT_READ_OK,
+  NASFS_CLIENT_READ_FAILED,
+  NASFS_CLIENT_READ_NOT_FOUND,
+  NASFS_CLIENT_READ_ACCESS,
+  NASFS_CLIENT_READ_CANCELLED,
+  NASFS_CLIENT_READ_VERIFICATION
+} nasfs_client_read_status_t;
+
+/**
+ * Connect, verify the server pin and authenticate a read session. Options,
+ * their references and callback data are borrowed until session close.
+ * Call all operations sequentially on the opening thread. Callbacks run on
+ * that thread and must not call into the session.
+ */
+nasfs_client_read_status_t nasfs_client_session_open(
+    const nasfs_client_options_t* options, nasfs_client_session_t** session);
+
+/** Resolve the current name and verify its version metadata before opening. */
+nasfs_client_read_status_t nasfs_client_file_open(
+    nasfs_client_session_t* session, const char* name,
+    nasfs_client_file_t** file);
+
+/** Copy the metadata pinned by file open to @p info. */
+void nasfs_client_file_info(const nasfs_client_file_t* file,
+                            nasfs_client_read_info_t* info);
+
+/**
+ * Read a range of the pinned version into a caller-owned buffer. On success,
+ * @p read_bytes receives the verified byte count. EOF shortens the read
+ * and is successful, including an offset at or beyond EOF. On failure it
+ * receives zero and the buffer is untouched. The buffer may be NULL for an
+ * empty request. A connection or verification failure ends the session.
+ */
+nasfs_client_read_status_t nasfs_client_file_read(nasfs_client_file_t* file,
+                                                  uint64_t offset, void* buffer,
+                                                  size_t length,
+                                                  size_t* read_bytes);
+
+/** Release an open file handle. */
+void nasfs_client_file_close(nasfs_client_file_t* file);
+
+/** Drain outstanding callbacks and release the session and its open files. */
+void nasfs_client_session_close(nasfs_client_session_t* session);
+
 #endif

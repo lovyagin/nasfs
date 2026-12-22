@@ -1,0 +1,169 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "nasfs_client.h"
+#include "protocol.h"
+
+#define CHECK(condition)                                              \
+  do {                                                                \
+    if (!(condition)) {                                               \
+      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
+      goto cleanup;                                                   \
+    }                                                                 \
+  } while (0)
+
+typedef struct {
+  unsigned handshakes;
+  int cancel;
+} observed_t;
+
+static void observe(void* data, nasfs_client_event_t event, size_t index,
+                    uint64_t bytes, const char* message) {
+  observed_t* observed = data;
+  (void)index;
+  (void)bytes;
+  if (event == NASFS_CLIENT_INFO && message &&
+      strstr(message, "Initiating PQC Handshake"))
+    observed->handshakes++;
+}
+
+static int cancelled(void* data) { return ((observed_t*)data)->cancel; }
+
+static int publish(const nasfs_client_options_t* options, const char* source) {
+  nasfs_client_result_t result;
+  const nasfs_client_request_t request = {
+      .operation = NASFS_CLIENT_PUT,
+      .local_path = source,
+      .remote_name = "session.bin",
+  };
+  return nasfs_client_run(options, &request, &result, 1);
+}
+
+static int matches(const uint8_t* bytes, uint64_t offset, size_t size,
+                   unsigned shift) {
+  for (size_t i = 0; i < size; i++) {
+    if (bytes[i] != (offset + i + shift) % 251) return 0;
+  }
+  return 1;
+}
+
+static int corrupt_first_block(const char* storage,
+                               const nasfs_client_version_t* version) {
+  char hex[2 * NASFS_VERSION_DIGEST_SIZE + 1];
+  for (size_t i = 0; i < sizeof(version->digest); i++)
+    snprintf(hex + 2 * i, 3, "%02x", version->digest[i]);
+  char path[4096];
+  int length =
+      snprintf(path, sizeof(path), "%s/.nasfs-versions/v-%s", storage, hex);
+  if (length < 0 || (size_t)length >= sizeof(path)) return -1;
+  FILE* file = fopen(path, "r+b");
+  if (!file) return -1;
+  long offset = NASFS_VERSION_DATA_OFFSET + NASFS_BLOCK_META_SIZE;
+  int original;
+  int failed =
+      fseek(file, offset, SEEK_SET) != 0 || (original = fgetc(file)) == EOF ||
+      fseek(file, offset, SEEK_SET) != 0 || fputc(original ^ 1, file) == EOF;
+  return fclose(file) != 0 || failed;
+}
+
+int main(int argc, char** argv) {
+  if (argc != 4) return 1;
+  observed_t observed = {0};
+  nasfs_client_options_t reader = {
+      .ip = "127.0.0.1",
+      .port = atoi(getenv("NASFS_SERVER_PORT")),
+      .home = getenv("HOME"),
+      .kex_algorithms = "ML-KEM-512",
+      .cipher_algorithms = "xchacha20poly1305",
+      .auth_method = "password",
+      .auth_user = "read-session",
+      .auth_password = "test-login",
+      .encryption_password = "test-file-secret",
+      .author_key = getenv("NASFS_AUTHOR_PUBLIC_KEY"),
+      .block_size = 4096,
+      .notify = observe,
+      .should_cancel = cancelled,
+      .callback_data = &observed,
+  };
+  nasfs_client_options_t writer = reader;
+  writer.author_key = getenv("NASFS_AUTHOR_SIGNING_SEED");
+  writer.file_cipher = NASFS_CIPHER_XSALSA20_POLY1305;
+  writer.file_hash = NASFS_VERSION_BLAKE2B;
+  writer.ecc = NASFS_ECC_RS_8;
+  writer.notify = NULL;
+  writer.should_cancel = NULL;
+
+  nasfs_client_session_t* session = NULL;
+  nasfs_client_session_t* rejected = NULL;
+  nasfs_client_file_t* first = NULL;
+  nasfs_client_file_t* current = NULL;
+  uint8_t bytes[64];
+  size_t size;
+  int rc = 1;
+
+  CHECK(publish(&writer, argv[1]) == 0);
+  CHECK(nasfs_client_session_open(&reader, &session) == NASFS_CLIENT_READ_OK);
+  CHECK(nasfs_client_file_open(session, "absent", &first) ==
+        NASFS_CLIENT_READ_NOT_FOUND);
+  CHECK(first == NULL);
+  CHECK(nasfs_client_file_open(session, "session.bin", &first) ==
+        NASFS_CLIENT_READ_OK);
+  nasfs_client_read_info_t original;
+  nasfs_client_file_info(first, &original);
+  CHECK(original.size == 8227 && original.block_size == 4096 &&
+        original.ecc == NASFS_ECC_RS_8);
+
+  CHECK(nasfs_client_file_read(first, 77, bytes, 19, &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == 19 && matches(bytes, 77, size, 0));
+  CHECK(nasfs_client_file_read(first, 4090, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == sizeof(bytes) && matches(bytes, 4090, size, 0));
+
+  writer.ecc = NASFS_ECC_OFF;
+  CHECK(publish(&writer, argv[2]) == 0);
+  CHECK(nasfs_client_file_open(session, "session.bin", &current) ==
+        NASFS_CLIENT_READ_OK);
+  nasfs_client_read_info_t latest;
+  nasfs_client_file_info(current, &latest);
+  CHECK(memcmp(original.version.id, latest.version.id,
+               sizeof(latest.version.id)) == 0);
+  CHECK(memcmp(original.version.digest, latest.version.digest,
+               sizeof(latest.version.digest)) != 0);
+
+  CHECK(nasfs_client_file_read(first, 8190, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == 37 && matches(bytes, 8190, size, 0));
+  CHECK(nasfs_client_file_read(current, 8190, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == 37 && matches(bytes, 8190, size, 1));
+  CHECK(nasfs_client_file_read(current, UINT64_MAX, bytes, sizeof(bytes),
+                               &size) == NASFS_CLIENT_READ_OK);
+  CHECK(size == 0 && observed.handshakes == 1);
+
+  observed.cancel = 1;
+  CHECK(nasfs_client_file_read(first, 0, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_CANCELLED);
+  CHECK(size == 0);
+  observed.cancel = 0;
+  nasfs_client_options_t wrong = reader;
+  wrong.auth_password = "different-login";
+  CHECK(nasfs_client_session_open(&wrong, &rejected) ==
+        NASFS_CLIENT_READ_ACCESS);
+  CHECK(rejected == NULL);
+
+  CHECK(corrupt_first_block(argv[3], &latest.version) == 0);
+  memset(bytes, 0x7f, sizeof(bytes));
+  CHECK(nasfs_client_file_read(current, 0, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_VERIFICATION);
+  CHECK(size == 0);
+  for (size_t i = 0; i < sizeof(bytes); i++) CHECK(bytes[i] == 0x7f);
+  rc = 0;
+
+cleanup:
+  nasfs_client_file_close(first);
+  nasfs_client_session_close(session); /* also releases current */
+  nasfs_client_session_close(rejected);
+  return rc;
+}

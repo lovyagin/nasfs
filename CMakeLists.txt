@@ -170,6 +170,10 @@ target_include_directories(test_pake PRIVATE common/include)
 target_compile_options(test_pake PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(test_pake PRIVATE nasfs_common)
 
+add_executable(test_read_session tests/test_read_session.c)
+target_compile_options(test_read_session PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(test_read_session PRIVATE nasfs_client_api)
+
 add_executable(benchmark tests/benchmark.c)
 target_include_directories(benchmark PRIVATE common/include)
 target_compile_options(benchmark PRIVATE -Wall -Wextra -Wpedantic)
@@ -214,6 +218,15 @@ set_tests_properties(
   TIMEOUT 30
   ENVIRONMENT
     "NASFS_SERVER_BIN=$<TARGET_FILE:nasfs_server>;NASFS_CLIENT_BIN=$<TARGET_FILE:nasfs_client>"
+)
+
+add_test(NAME integration_read_session COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_read_session.sh)
+set_tests_properties(
+  integration_read_session
+  PROPERTIES
+  TIMEOUT 30
+  ENVIRONMENT
+    "NASFS_SERVER_BIN=$<TARGET_FILE:nasfs_server>;NASFS_CLIENT_BIN=$<TARGET_FILE:nasfs_client>;NASFS_SESSION_TEST_BIN=$<TARGET_FILE:test_read_session>"
 )
 
 install(TARGETS nasfs_server nasfs_client
