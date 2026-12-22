@@ -1,3 +1,4 @@
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,10 @@ static void observe(void* data, nasfs_client_event_t event, size_t index,
 }
 
 static int cancelled(void* data) { return ((observed_t*)data)->cancel; }
+
+static volatile sig_atomic_t caught_signal;
+
+static void record_signal(int signum) { caught_signal = signum; }
 
 static int publish(const nasfs_client_options_t* options, const char* source) {
   nasfs_client_result_t result;
@@ -83,6 +88,7 @@ int main(int argc, char** argv) {
       .encryption_password = "test-file-secret",
       .author_key = getenv("NASFS_AUTHOR_PUBLIC_KEY"),
       .block_size = 4096,
+      .watch_signals = 1,
       .notify = observe,
       .should_cancel = cancelled,
       .callback_data = &observed,
@@ -94,6 +100,7 @@ int main(int argc, char** argv) {
   writer.ecc = NASFS_ECC_RS_8;
   writer.notify = NULL;
   writer.should_cancel = NULL;
+  writer.watch_signals = 0;
 
   nasfs_client_session_t* session = NULL;
   nasfs_client_session_t* rejected = NULL;
@@ -103,8 +110,16 @@ int main(int argc, char** argv) {
   size_t size;
   int rc = 1;
 
+  struct sigaction action = {.sa_handler = record_signal};
+  CHECK(sigemptyset(&action.sa_mask) == 0);
+  CHECK(sigaction(SIGTERM, &action, NULL) == 0);
+  CHECK(sigaction(SIGINT, &action, NULL) == 0);
   CHECK(publish(&writer, argv[1]) == 0);
   CHECK(nasfs_client_session_open(&reader, &session) == NASFS_CLIENT_READ_OK);
+  CHECK(raise(SIGTERM) == 0);
+  CHECK(caught_signal == SIGTERM);
+  CHECK(raise(SIGINT) == 0);
+  CHECK(caught_signal == SIGINT);
   CHECK(nasfs_client_file_open(session, "absent", &first) ==
         NASFS_CLIENT_READ_NOT_FOUND);
   CHECK(first == NULL);
@@ -200,6 +215,19 @@ int main(int argc, char** argv) {
         NASFS_CLIENT_READ_ACCESS);
   CHECK(rejected == NULL);
 
+  CHECK(nasfs_client_session_configure_cache(session, 0) == 0);
+  const nasfs_client_request_t collect = {.operation = NASFS_CLIENT_COLLECT};
+  nasfs_client_result_t collected;
+  CHECK(nasfs_client_run(&writer, &collect, &collected, 1) == 0);
+  CHECK(collected.outcome == NASFS_CLIENT_COLLECTED);
+  memset(bytes, 0x7f, sizeof(bytes));
+  CHECK(nasfs_client_file_read(first, 0, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_NOT_FOUND);
+  CHECK(size == 0 && bytes[0] == 0x7f);
+  CHECK(nasfs_client_file_read(current, 0, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == sizeof(bytes) && matches(bytes, 0, size, 1));
+  CHECK(observed.handshakes == 2); /* includes the refused login */
   CHECK(nasfs_client_session_configure_cache(session, 8704) == 0);
   nasfs_client_session_read_stats(session, &before);
   CHECK(corrupt_first_block(argv[3], &latest.version) == 0);

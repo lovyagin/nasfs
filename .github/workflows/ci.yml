@@ -5,7 +5,6 @@ on:
     branches: ['**']
     tags: ['**']
   pull_request:
-    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
@@ -66,10 +65,7 @@ jobs:
   lint:
     needs: changes
     if: >-
-      !cancelled() &&
-      (github.event_name != 'push' || github.ref == 'refs/heads/main' ||
-       github.ref == 'refs/heads/develop' || needs.changes.outputs.publish == 'true') &&
-      needs.changes.outputs.full != 'false'
+      !cancelled() && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     env:
       LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
@@ -80,6 +76,13 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v5
+      - &sqlite_development_files
+        name: Ensure SQLite development files
+        run: |
+          if ! pkg-config --exists 'sqlite3 >= 3.38'; then
+            apt-get update
+            apt-get install -y --no-install-recommends libsqlite3-dev
+          fi
 
       - name: Check C formatting
         run: |
@@ -105,16 +108,14 @@ jobs:
   autotools:
     needs: changes
     if: >-
-      !cancelled() &&
-      (github.event_name != 'push' || github.ref == 'refs/heads/main' ||
-       github.ref == 'refs/heads/develop' || needs.changes.outputs.publish == 'true') &&
-      needs.changes.outputs.full != 'false'
+      !cancelled() && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     env:
       LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
     container: *ci_container
     steps:
       - uses: actions/checkout@v5
+      - *sqlite_development_files
 
       - name: Configure
         run: |
@@ -140,16 +141,14 @@ jobs:
   cmake:
     needs: changes
     if: >-
-      !cancelled() &&
-      (github.event_name != 'push' || github.ref == 'refs/heads/main' ||
-       github.ref == 'refs/heads/develop' || needs.changes.outputs.publish == 'true') &&
-      needs.changes.outputs.full != 'false'
+      !cancelled() && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     env:
       LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
     container: *ci_container
     steps:
       - uses: actions/checkout@v5
+      - *sqlite_development_files
 
       - name: Configure
         run: >
@@ -177,16 +176,14 @@ jobs:
   sanitizers:
     needs: changes
     if: >-
-      !cancelled() &&
-      (github.event_name != 'push' || github.ref == 'refs/heads/main' ||
-       github.ref == 'refs/heads/develop' || needs.changes.outputs.publish == 'true') &&
-      needs.changes.outputs.full != 'false'
+      !cancelled() && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     env:
       LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
     container: *ci_container
     steps:
       - uses: actions/checkout@v5
+      - *sqlite_development_files
 
       - name: Configure sanitizer build
         run: >

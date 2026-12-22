@@ -2731,12 +2731,16 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
               start_next_operation(stream);
               break;
             case NASFS_CMD_ERROR:
-              if (client->read_session) {
-                if (error_is(&plain_frame, "Authentication failed"))
-                  client->read_status = NASFS_CLIENT_READ_ACCESS;
-                else if (error_is(&plain_frame, "Version unavailable"))
-                  client->read_status = NASFS_CLIENT_READ_NOT_FOUND;
+              if (client->read_session && transfer->get_ack_pending &&
+                  error_is(&plain_frame, "Version unavailable")) {
+                transfer->get_ack_pending = 0;
+                client->read_status = NASFS_CLIENT_READ_NOT_FOUND;
+                client->read_pending = 0;
+                break;
               }
+              if (client->read_session &&
+                  error_is(&plain_frame, "Authentication failed"))
+                client->read_status = NASFS_CLIENT_READ_ACCESS;
               if (transfer->current_op == NASFS_CLIENT_PUT &&
                   transfer->put_ack_pending)
                 client->results[client->batch_idx - 1].outcome =
@@ -2964,7 +2968,7 @@ static int open_client_connection(nasfs_client_t* client) {
   }
 
   client->socket->data = client;
-  if (options->watch_signals) {
+  if (!client->read_session && options->watch_signals) {
     rc = uv_signal_init(client->loop, &client->interrupt_watcher);
     if (rc == 0) {
       client->interrupt_watcher.data = client->socket;

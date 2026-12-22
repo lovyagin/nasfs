@@ -95,6 +95,7 @@ typedef struct {
   nasfs_ecc_profile_t ecc;
   size_t block_size;
   const uint8_t* expected_digest;
+  /** Install signal watchers during nasfs_client_run only. */
   int watch_signals;
   nasfs_client_notify_fn notify;
   /** Optional poll on the calling thread. Return nonzero to cancel. */
@@ -150,7 +151,8 @@ typedef enum {
  * Connect, verify the server pin and authenticate a read session. Options,
  * their references and callback data are borrowed until session close.
  * Call all operations sequentially on the opening thread. Callbacks run on
- * that thread and must not call into the session.
+ * that thread and must not call into the session. The caller owns process
+ * signal handling and may request cancellation via should_cancel.
  */
 nasfs_client_read_status_t nasfs_client_session_open(
     const nasfs_client_options_t* options, nasfs_client_session_t** session);
