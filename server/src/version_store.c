@@ -179,6 +179,7 @@ int nasfs_version_store_open(nasfs_version_store_t* store, const char* root,
                                    .quota = quota,
                                    .retention = retention,
                                    .attempt_retention = attempt_retention};
+  atomic_init(&store->reserved_bytes, 0);
   int rc = uv_mutex_init(&store->mutex);
   if (rc < 0) return rc;
 
@@ -391,19 +392,23 @@ int nasfs_version_reserve(nasfs_version_store_t* store, int64_t size) {
   if (size < 0) return UV_EINVAL;
   if (!store->quota) return 0;
   uv_mutex_lock(&store->mutex);
-  int rc = size > store->quota - store->reserved_bytes
+  // Other reservations and catalog mutations use the mutex. A concurrent
+  // abandonment can only lower this snapshot while the quota is checked.
+  int64_t reserved =
+      atomic_load_explicit(&store->reserved_bytes, memory_order_relaxed);
+  int rc = size > store->quota - reserved
                ? UV_ENOSPC
-               : check_quota(store, size + store->reserved_bytes, NULL);
-  if (!rc) store->reserved_bytes += size;
+               : check_quota(store, size + reserved, NULL);
+  if (!rc)
+    atomic_fetch_add_explicit(&store->reserved_bytes, size,
+                              memory_order_relaxed);
   uv_mutex_unlock(&store->mutex);
   return rc;
 }
 
 void nasfs_version_release(nasfs_version_store_t* store, int64_t size) {
   if (!store->quota || !size) return;
-  uv_mutex_lock(&store->mutex);
-  store->reserved_bytes -= size;
-  uv_mutex_unlock(&store->mutex);
+  atomic_fetch_sub_explicit(&store->reserved_bytes, size, memory_order_relaxed);
 }
 
 static int attempt_owned(nasfs_version_store_t* store,
@@ -552,9 +557,11 @@ int nasfs_version_attempt_open(nasfs_version_store_t* store,
   int rc = attempt_owned(store, attempt, header, name, staging, seq, result);
   if (rc == UV_ENOENT) {
     int64_t size = nasfs_version_file_size(header);
-    rc = store->quota && size > store->quota - store->reserved_bytes
+    int64_t reserved =
+        atomic_load_explicit(&store->reserved_bytes, memory_order_relaxed);
+    rc = store->quota && size > store->quota - reserved
              ? UV_ENOSPC
-             : check_quota(store, size + store->reserved_bytes, NULL);
+             : check_quota(store, size + reserved, NULL);
     if (rc == 0) {
       int fd = nasfs_version_stage(store, staging);
       rc = fd;
@@ -671,7 +678,7 @@ int nasfs_version_publish(nasfs_version_store_t* store, const char* staging,
   version_name(committed, digest);
   int linked = 0;
   uv_mutex_lock(&store->mutex);
-  if (store->quota && !attempt) store->reserved_bytes -= size;
+  if (!attempt) nasfs_version_release(store, size);
   int rc = db_run(store->catalog, "BEGIN IMMEDIATE");
   if (rc < 0) goto unlock;
   uint8_t id[16], current[32];

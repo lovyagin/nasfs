@@ -119,7 +119,7 @@ flowchart LR
 
 ## Серверная публикация и восстановление
 
-`nasfs_version_store_t` владеет fd каталога версий, SQLite `catalog.db`, mutex и эксклюзивной блокировкой `.daemon.lock`. Каталог `StorageDir/.nasfs-versions` содержит staging `.attempt.<32 hex>` и опубликованные контейнеры `v-<64 hex>`. Клиентские имена хранятся в таблице `names` и связываются с ID и текущим дайджестом. [Запуск и права](OPERATIONS.md#серверный-конфиг), [хранилище](../server/src/version_store.c).
+`nasfs_version_store_t` владеет fd каталога версий, SQLite `catalog.db`, mutex каталога и эксклюзивной блокировкой `.daemon.lock`. Event loop освобождает резерв отменённого PUT атомарно, без ожидания mutex каталога. Каталог `StorageDir/.nasfs-versions` содержит staging `.attempt.<32 hex>` и опубликованные контейнеры `v-<64 hex>`. Клиентские имена хранятся в таблице `names` и связываются с ID и текущим дайджестом. [Запуск и права](OPERATIONS.md#серверный-конфиг), [хранилище](../server/src/version_store.c).
 
 ```mermaid
 sequenceDiagram

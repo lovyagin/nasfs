@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from test_transfer_recovery import GET_DATA, GET_DONE, PUT_DATA, PUT_DONE, PUT_RESULT, interrupt_transfer
+from test_transfer_recovery import AUTH_ACK, GET_DATA, GET_DONE, PUT_DATA, PUT_DONE, PUT_RESULT, interrupt_transfer
 
 
 CLIENT = os.path.abspath(sys.argv[1])
@@ -48,6 +48,49 @@ def wait_for_fsync(marker, process):
         assert process.poll() is None, process.communicate()
         assert time.monotonic() < deadline, "test fsync was not reached"
         time.sleep(0.02)
+
+
+if sys.argv[2:3] == ["quota-cancellation"]:
+    source = ROOT / "quota-empty"
+    source.touch()
+    marker = ROOT / "quota.entered"
+    gate = ROOT / "quota.gate"
+    publisher = None
+    abandoned = None
+
+    def hold_publication():
+        global publisher, abandoned
+        (abandoned,) = CATALOG.glob(".attempt.*")
+        publisher = subprocess.Popen(
+            [CLIENT, "put", str(source), "quota-publisher"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        wait_for_fsync(marker, publisher)
+
+    try:
+        interrupt_transfer(
+            CLIENT, ["put", str(source), "quota-cancelled"], PORT,
+            "put", PUT_DONE, signal.SIGTERM, on_pause=hold_publication,
+        )
+        deadline = time.monotonic() + 5
+        while abandoned.exists():
+            assert time.monotonic() < deadline, "abandoned staging was not removed"
+            time.sleep(0.02)
+        # Publication still holds the catalog mutex. An independent client
+        # must nevertheless finish its handshake and receive AUTH_ACK.
+        interrupt_transfer(
+            CLIENT, ["resolve", "quota-publisher"], PORT,
+            "get", AUTH_ACK, signal.SIGTERM,
+        )
+    finally:
+        gate.touch()
+        if publisher is not None:
+            _, stderr = publisher.communicate(timeout=10)
+            assert publisher.returncode == 0, stderr
+    put(source, "quota-after-cancel")
+    over = run("put", source, "quota-over", expected=1)
+    assert b"quota exceeded" in over.stderr, over.stderr
+    sys.exit(0)
 
 
 if sys.argv[2:3] == ["checkpoint-backpressure"]:

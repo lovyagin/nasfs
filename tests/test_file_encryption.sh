@@ -83,6 +83,20 @@ if [[ $(uname -s) == Linux ]]; then
         start_integration_server "$config"
     python3 -B "$ROOT_DIR/tests/test_versioned_transfers.py" "$CLIENT_BIN" \
         checkpoint-backpressure
+
+    stop_integration_server
+    quota_storage="$TEST_ROOT/quota-storage"
+    (umask 077; mkdir "$quota_storage")
+    cp "$config" "$TEST_ROOT/quota-cancellation.conf"
+    printf 'StorageDir %s\nVersionQuotaBytes 576\n' "$quota_storage" \
+        >> "$TEST_ROOT/quota-cancellation.conf"
+    LD_PRELOAD="$preload" NASFS_TEST_BLOCK_FSYNC=".nasfs-versions" \
+        NASFS_TEST_FSYNC_GATE="$TEST_ROOT/quota.gate" \
+        NASFS_TEST_FSYNC_MARKER="$TEST_ROOT/quota.entered" \
+        start_integration_server "$TEST_ROOT/quota-cancellation.conf"
+    NASFS_VERSION_TEST_STORAGE="$quota_storage" \
+        python3 -B "$ROOT_DIR/tests/test_versioned_transfers.py" "$CLIENT_BIN" \
+            quota-cancellation
 fi
 
 # A deliberately small logical quota blocks publication.
