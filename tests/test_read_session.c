@@ -169,6 +169,19 @@ int main(int argc, char** argv) {
         NASFS_CLIENT_READ_ACCESS);
   CHECK(rejected == NULL);
 
+  const nasfs_client_request_t collect = {.operation = NASFS_CLIENT_COLLECT};
+  nasfs_client_result_t collected;
+  CHECK(nasfs_client_run(&writer, &collect, &collected, 1) == 0);
+  CHECK(collected.outcome == NASFS_CLIENT_COLLECTED);
+  memset(bytes, 0x7f, sizeof(bytes));
+  CHECK(nasfs_client_file_read(first, 0, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_NOT_FOUND);
+  CHECK(size == 0 && bytes[0] == 0x7f);
+  CHECK(nasfs_client_file_read(current, 0, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == sizeof(bytes) && matches(bytes, 0, size, 1));
+  CHECK(observed.handshakes == 2); /* includes the refused login */
+
   CHECK(corrupt_first_block(argv[3], &latest.version) == 0);
   memset(bytes, 0x7f, sizeof(bytes));
   CHECK(nasfs_client_file_read(current, 0, bytes, sizeof(bytes), &size) ==

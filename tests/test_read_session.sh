@@ -21,6 +21,7 @@ PidFile $TEST_ROOT/server.pid
 StorageDir $STORAGE_DIR
 AuthMethods password
 AuthPassword test-login
+VersionRetentionSeconds 0
 CONFIG
 
 python3 - "$TEST_ROOT" <<'PYTHON'
