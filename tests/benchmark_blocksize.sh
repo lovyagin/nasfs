@@ -108,7 +108,6 @@ CipherAlgorithms xchacha20poly1305
 # Each client connection authenticates with SPAKE2.
 AuthMethods password
 AuthPassword nasfs
-BlockSize $block_size
 EOF
   : > "$LOG_DIR/server.log"
   start_integration_server "$BENCH_ROOT/server.conf" "${THROTTLE[@]}"
