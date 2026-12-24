@@ -109,6 +109,7 @@ typedef struct {
   int put_result_pending;
   int get_ack_pending;
   int resolve_pending;
+  int metadata_only;
   int batch_upload_exclusive;
   int has_pending_block_meta;
   int partial;
@@ -714,7 +715,9 @@ static void send_get_req(uv_stream_t* stream) {
   nasfs_client_t* client = stream->data;
   client_transfer_t* transfer = &client->transfer;
   uint8_t req[NASFS_VERSION_GET_SIZE] = {
-      transfer->checkpoint ? NASFS_VERSION_GET_INDEXED : NASFS_VERSION_REQUEST};
+      transfer->metadata_only ? NASFS_VERSION_GET_METADATA
+      : transfer->checkpoint ? NASFS_VERSION_GET_INDEXED
+                             : NASFS_VERSION_REQUEST};
   memcpy(req + 1, transfer->version.id, sizeof(transfer->version.id));
   memcpy(req + 17, transfer->version.digest, sizeof(transfer->version.digest));
   protocol_store_u64(req + 49, transfer->start);
@@ -1552,6 +1555,7 @@ static int begin_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
     if (client->read_session) client->read_status = NASFS_CLIENT_READ_ACCESS;
     return -1;
   }
+  if (transfer->metadata_only) return 0;
   if (client->read_session) {
     if (allocate_memory_index(transfer) < 0) return -1;
     transfer->memory_ready = 1;
@@ -1810,6 +1814,8 @@ static int complete_repair(uv_stream_t* stream, const nasfs_frame_t* done) {
 
 static int verify_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
   client_transfer_t* transfer = &client->transfer;
+  if (transfer->metadata_only)
+    return !transfer->get_ack_pending && frame->payload_len == 0 ? 0 : -1;
   if ((transfer->local_fd < 0 && !transfer->memory_ready) ||
       frame->payload_len != 0 || transfer->has_pending_block_meta ||
       transfer->sequence != transfer->end ||
@@ -3118,6 +3124,7 @@ nasfs_client_read_status_t nasfs_client_file_open(
   if (!handle) return NASFS_CLIENT_READ_FAILED;
   begin_session_read(session);
   session->transfer.resolve_pending = 1;
+  session->transfer.metadata_only = 1;
   send_command((uv_stream_t*)session->socket, NASFS_CMD_RESOLVE,
                (const uint8_t*)name, strlen(name) + 1, 1);
   status = await_session_read(session);
