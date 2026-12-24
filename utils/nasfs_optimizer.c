@@ -1,7 +1,7 @@
 /**
  * @file nasfs_optimizer.c
  * @brief NASFS Hardware Optimizer — measures real crypto throughput at multiple
- *        block sizes and outputs the optimal BlockSize for this host.
+ *        block sizes and outputs the optimal client block size for this host.
  *
  * Benchmarks each candidate block size with the actual operations NASFS runs
  * on every block: AEAD encrypt + BLAKE2b integrity hash.  Tests all three
@@ -9,7 +9,7 @@
  *
  * Usage: nasfs_optimizer [--runs N]   (default: 5 passes per size)
  *
- * Output: per-cipher throughput table + recommended BlockSize and
+ * Output: per-cipher throughput table + recommended block size and
  *         NASFS_BLOCK_SIZE / NASFS_FILE_CIPHER export lines.
  */
 
@@ -201,8 +201,6 @@ int main(int argc, char** argv) {
   printf("Recommended block  : %zu bytes\n", rec_size);
   printf(
       "=================================================================\n\n");
-  printf("Apply to server config (nasfs.conf):\n");
-  printf("  BlockSize %zu\n\n", rec_size);
   printf("Apply to client (shell):\n");
   printf("  export NASFS_BLOCK_SIZE=%zu\n", rec_size);
   printf("  export NASFS_FILE_CIPHER=%s\n\n", rec_cipher);

@@ -41,7 +41,6 @@ typedef struct {
   int64_t version_quota;
   int64_t version_retention;
   int64_t attempt_retention;
-  int block_size; /**< I/O block size in bytes for file transfers */
 } server_config_t;
 
 /**
