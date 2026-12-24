@@ -55,15 +55,20 @@ static int matches(const uint8_t* bytes, uint64_t offset, size_t size,
   return 1;
 }
 
-static int corrupt_first_block(const char* storage,
-                               const nasfs_client_version_t* version) {
+static int version_path(char* path, size_t capacity, const char* storage,
+                        const nasfs_client_version_t* version) {
   char hex[2 * NASFS_VERSION_DIGEST_SIZE + 1];
   for (size_t i = 0; i < sizeof(version->digest); i++)
     snprintf(hex + 2 * i, 3, "%02x", version->digest[i]);
-  char path[4096];
   int length =
-      snprintf(path, sizeof(path), "%s/.nasfs-versions/v-%s", storage, hex);
-  if (length < 0 || (size_t)length >= sizeof(path)) return -1;
+      snprintf(path, capacity, "%s/.nasfs-versions/v-%s", storage, hex);
+  return length < 0 || (size_t)length >= capacity ? -1 : 0;
+}
+
+static int corrupt_first_block(const char* storage,
+                               const nasfs_client_version_t* version) {
+  char path[4096];
+  if (version_path(path, sizeof(path), storage, version) < 0) return -1;
   FILE* file = fopen(path, "r+b");
   if (!file) return -1;
   long offset = NASFS_VERSION_DATA_OFFSET + NASFS_BLOCK_META_SIZE;
@@ -101,7 +106,7 @@ static int measure_open(nasfs_client_session_t* session, const char* name,
 
 int main(int argc, char** argv) {
   const char* port = getenv("NASFS_SERVER_PORT");
-  if (argc != 6 || !port) return 1;
+  if (argc != 7 || !port) return 1;
   observed_t observed = {0};
   nasfs_client_options_t reader = {
       .ip = "127.0.0.1",
@@ -153,8 +158,22 @@ int main(int argc, char** argv) {
   CHECK(publish(&writer, argv[4], "empty.bin") == 0);
   CHECK(publish(&writer, argv[5], "many-blocks.bin") == 0);
   CHECK(measure_open(session, "empty.bin", 0) == 0);
-  CHECK(measure_open(session, "session.bin", 12323) == 0);
+  CHECK(publish(&writer, argv[6], "one-block.bin") == 0);
+  CHECK(measure_open(session, "one-block.bin", 4096) == 0);
   CHECK(measure_open(session, "many-blocks.bin", 256 * 4096) == 0);
+  /* Leave the name and catalog entry in place while hiding its container. */
+  CHECK(nasfs_client_file_open(session, "one-block.bin", &first) ==
+        NASFS_CLIENT_READ_OK);
+  nasfs_client_read_info_t missing;
+  nasfs_client_file_info(first, &missing);
+  nasfs_client_file_close(first);
+  first = NULL;
+  char path[4096];
+  CHECK(version_path(path, sizeof(path), argv[3], &missing.version) == 0);
+  CHECK(remove(path) == 0);
+  CHECK(nasfs_client_file_open(session, "one-block.bin", &first) ==
+        NASFS_CLIENT_READ_NOT_FOUND);
+  CHECK(first == NULL);
   CHECK(nasfs_client_file_open(session, "session.bin", &first) ==
         NASFS_CLIENT_READ_OK);
   nasfs_client_read_info_t original;
