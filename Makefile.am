@@ -8,17 +8,12 @@ ACLOCAL_AMFLAGS = -I m4
 
 # Files to include in the distribution but not part of the build
 EXTRA_DIST = README.md CONTRIBUTING.md LICENSE CMakeLists.txt autogen.sh autoclean.sh \
-    AGENTS.md ANALYSIS.md REFACTOR_PLAN.md .clangd \
-    docs/ARCHITECTURE.md docs/AUDIT.md docs/DOXYGEN.md docs/OPERATIONS.md \
+    docs/ARCHITECTURE.md docs/DOXYGEN.md docs/OPERATIONS.md \
     docs/PROTOCOL.md docs/TRANSFERS.md docs/VERSIONED_TRANSFERS.md \
     docs/history/ANALYSIS.md docs/history/AUDIT.md docs/history/REFACTOR_PLAN.md \
     docs/Docs.cmake docs/Doxyfile.in docs/DoxygenHeader.html docs/version-switcher.css \
     docs/check-html.py docs/link-repository-files.py docs/assets/nasfs-mark.svg \
     .github/workflows/ci.yml .github/scripts/pages_refs.py .github/scripts/render-pages.py \
-    scripts/analyze/clang-sa.py scripts/analyze/codeql-coverage.py scripts/analyze/codeql.sh \
-    scripts/analyze/codeql/compiled-files.ql scripts/analyze/codeql/qlpack.yml \
-    scripts/analyze/joern.sh scripts/analyze/lib.sh scripts/analyze/query.sc \
-    scripts/analyze/quick.sh scripts/analyze/sanitizers.sh scripts/analyze/setup.sh scripts/analyze/static.sh \
     utils/nasfsctl.in utils/nasfs_optimizer.c systemd/nasfs.service.in \
     server/config/nasfs.conf.in
 

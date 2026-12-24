@@ -78,6 +78,7 @@ compile_commands.json
 .vscode/
 *.code-workspace
 .zed
+.clangd
 
 # environment variables
 .env
