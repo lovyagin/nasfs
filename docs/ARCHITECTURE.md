@@ -1,6 +1,6 @@
 # Карта кода NASFS
 
-[README](../README.md) · [Инструкции проекта](../AGENTS.md) · [Анализ](../ANALYSIS.md) · [Открытые замечания](AUDIT.md)
+[README](../README.md) · [Архив ревью](history/AUDIT.md)
 
 | Участок | Где начать |
 | --- | --- |

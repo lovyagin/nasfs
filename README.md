@@ -24,8 +24,7 @@ bottleneck.
 
 The [target NAS benchmark](docs/VERSIONED_TRANSFERS.md#замер-на-целевом-nas)
 uses OpenSSH SFTP as its transfer baseline and measures throughput and NAS CPU
-time per GiB. See the [performance criteria](REFACTOR_PLAN.md#критерий-производительности)
-for the target conditions and acceptance metrics.
+time per GiB.
 
 ## Quick start
 
@@ -79,6 +78,4 @@ cmp ./local.bin ./download.bin
 
 - [Code map](docs/ARCHITECTURE.md) · Build targets, entry points, and module boundaries.
 - [Transfers and storage](docs/TRANSFERS.md) · Container layout, publication, and recovery.
-- [Open review items](docs/AUDIT.md) · Current limits and outstanding checks.
 - [Doxygen and Pages](docs/DOXYGEN.md) · Build and preview the versioned documentation.
-- [Repository instructions](AGENTS.md) · Sources of truth and verification workflow.
