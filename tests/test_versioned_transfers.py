@@ -223,13 +223,18 @@ run("get", "empty", output)
 assert not output.read_bytes()
 
 name = "versions.bin"
-old = put(first, name)
+old = put(first, name, NASFS_BLOCK_SIZE="4096")
 object_id, version = resolve(name)
 assert version == old
-new = put(second, name)
+new = put(second, name, NASFS_BLOCK_SIZE="16384")
 assert resolve(name) == (object_id, new)
-run("get-version", object_id, old, 0, "all", output)
-assert output.read_bytes() == first.read_bytes()
+for digest, block_size, source in ((new, 16384, second), (old, 4096, first)):
+    with (CATALOG / f"v-{digest}").open("rb") as container:
+        container.seek(64)
+        assert int.from_bytes(container.read(4), "big") == block_size
+    run("get-version", object_id, digest, 0, "all", output,
+        env=dict(os.environ, NASFS_BLOCK_SIZE="65536"))
+    assert output.read_bytes() == source.read_bytes()
 wrong = run("get", name, output, expected=1,
             env=dict(os.environ, NASFS_EXPECTED_MANIFEST=old))
 assert b"Unexpected file manifest version" in wrong.stderr, wrong.stderr
