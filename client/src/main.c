@@ -269,6 +269,66 @@ static void show_client_event(void* data, nasfs_client_event_t event,
   }
 }
 
+typedef struct {
+  uint64_t offset;
+  uint64_t length;
+} cli_range_t;
+
+static int read_ranges(const nasfs_client_options_t* options, int argc,
+                       char** argv) {
+  cli_range_t ranges[NASFS_MAX_BATCH];
+  if (argc < 5 || (argc - 3) % 2 || (argc - 3) / 2 > NASFS_MAX_BATCH) {
+    fprintf(stderr, "Usage: %s read <name> <offset> <length> [<offset> <length> ...]\n",
+            argv[0]);
+    return 1;
+  }
+  size_t count = (size_t)(argc - 3) / 2;
+  for (size_t i = 0; i < count; i++) {
+    if (parse_u64(argv[3 + i * 2], &ranges[i].offset) < 0 ||
+        parse_u64(argv[4 + i * 2], &ranges[i].length) < 0) {
+      fprintf(stderr, "Invalid read offset or length\n");
+      return 1;
+    }
+  }
+
+  nasfs_client_session_t* session = NULL;
+  nasfs_client_file_t* file = NULL;
+  nasfs_client_read_status_t status = nasfs_client_session_open(options, &session);
+  if (status == NASFS_CLIENT_READ_OK)
+    status = nasfs_client_file_open(session, argv[2], &file);
+  if (status != NASFS_CLIENT_READ_OK) goto done;
+
+  nasfs_client_read_info_t info;
+  nasfs_client_file_info(file, &info);
+  uint8_t bytes[64 * 1024];
+  for (size_t i = 0; i < count; i++) {
+    uint64_t offset = ranges[i].offset;
+    uint64_t remaining = ranges[i].length;
+    if (offset >= info.size) continue;
+    if (remaining > info.size - offset) remaining = info.size - offset;
+    while (remaining) {
+      size_t length = remaining < sizeof(bytes) ? (size_t)remaining : sizeof(bytes);
+      size_t received = 0;
+      status = nasfs_client_file_read(file, offset, bytes, length, &received);
+      if (status != NASFS_CLIENT_READ_OK) goto done;
+      if (received != length || fwrite(bytes, 1, received, stdout) != received) {
+        status = NASFS_CLIENT_READ_FAILED;
+        goto done;
+      }
+      offset += received;
+      remaining -= received;
+    }
+  }
+  if (fflush(stdout) != 0) status = NASFS_CLIENT_READ_FAILED;
+
+done:
+  nasfs_client_file_close(file);
+  nasfs_client_session_close(session);
+  if (status != NASFS_CLIENT_READ_OK)
+    fprintf(stderr, "Read failed (NASFS status %d)\n", status);
+  return status != NASFS_CLIENT_READ_OK;
+}
+
 int main(int argc, char** argv) {
   if (argc >= 2 && strcmp(argv[1], "keygen") == 0) {
     const char* algorithm =
@@ -297,10 +357,11 @@ int main(int argc, char** argv) {
         "  %s resolve <name>\n"
         "  %s get-version <id> <digest> <offset> <length|all> <local_file>\n"
         "  %s get-resume <checkpoint> <id> <digest> <local_file>\n"
+        "  %s read <name> <offset> <length> [<offset> <length> ...]\n"
         "  %s collect\n"
         "  %s keygen <private_key> <authorized_keys> [sig_algo]\n",
         argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],
-        argv[0], argv[0]);
+        argv[0], argv[0], argv[0]);
     return 1;
   }
 
@@ -371,7 +432,8 @@ int main(int argc, char** argv) {
   options.file_hash = (nasfs_version_hash_t)selected_hash;
   int is_upload = strcmp(argv[1], "put") == 0 || strcmp(argv[1], "mput") == 0 ||
                   strcmp(argv[1], "put-resume") == 0;
-  int is_get = strcmp(argv[1], "get") == 0 || strcmp(argv[1], "mget") == 0 ||
+  int reading = strcmp(argv[1], "read") == 0;
+  int is_get = reading || strcmp(argv[1], "get") == 0 || strcmp(argv[1], "mget") == 0 ||
                strcmp(argv[1], "get-version") == 0 ||
                strcmp(argv[1], "get-resume") == 0;
   if (env_block_size && env_block_size[0] != '\0') {
@@ -392,6 +454,27 @@ int main(int argc, char** argv) {
     fprintf(stderr,
             "You MUST provide NASFS_ENCRYPTION_KEY environment variable.\n\n");
     return 1;
+  }
+
+  options.encryption_password = env_encryption_key;
+  options.author_key = getenv(is_upload ? "NASFS_AUTHOR_SIGNING_SEED"
+                                        : "NASFS_AUTHOR_PUBLIC_KEY");
+  uint8_t digest[32];
+  const char* expected = getenv("NASFS_EXPECTED_MANIFEST");
+  if (is_get && expected) {
+    if ((!reading && argc > 3 && strcmp(argv[1], "mget") == 0) || strlen(expected) != 2 * sizeof(digest) ||
+        sodium_hex2bin(digest, sizeof(digest), expected, strlen(expected), NULL,
+                       NULL, NULL) != 0) {
+      fprintf(stderr,
+              "NASFS_EXPECTED_MANIFEST requires one GET and a 64-digit hex "
+              "digest\n");
+      return 1;
+    }
+    options.expected_digest = digest;
+  }
+  if (reading) {
+    options.notify = NULL;
+    return read_ranges(&options, argc, argv);
   }
 
   nasfs_client_request_t batch_queue[NASFS_MAX_BATCH];
@@ -478,22 +561,6 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  options.encryption_password = env_encryption_key;
-  options.author_key = getenv(is_upload ? "NASFS_AUTHOR_SIGNING_SEED"
-                                        : "NASFS_AUTHOR_PUBLIC_KEY");
-  uint8_t digest[32];
-  const char* expected = getenv("NASFS_EXPECTED_MANIFEST");
-  if (is_get && expected) {
-    if (batch_count != 1 || strlen(expected) != 2 * sizeof(digest) ||
-        sodium_hex2bin(digest, sizeof(digest), expected, strlen(expected), NULL,
-                       NULL, NULL) != 0) {
-      fprintf(stderr,
-              "NASFS_EXPECTED_MANIFEST requires one GET and a 64-digit hex "
-              "digest\n");
-      return 1;
-    }
-    options.expected_digest = digest;
-  }
   nasfs_client_result_t results[NASFS_MAX_BATCH];
   cli_output_t output = {batch_queue, results, (size_t)batch_count};
   options.callback_data = &output;
