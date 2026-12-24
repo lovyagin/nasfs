@@ -30,10 +30,11 @@ import sys
 
 parent = Path(sys.argv[1])
 (parent / "empty").touch()
+(parent / "small").write_bytes(bytes(4096))
 (parent / "large").write_bytes(bytes(256 * 4096))
 for shift in range(2):
     (parent / str(shift)).write_bytes(bytes((i + shift) % 251 for i in range(8227)))
 PYTHON
 
 start_integration_server "$config"
-"$SESSION_BIN" "$TEST_ROOT/0" "$TEST_ROOT/1" "$STORAGE_DIR" "$TEST_ROOT/empty" "$TEST_ROOT/large"
+"$SESSION_BIN" "$TEST_ROOT/0" "$TEST_ROOT/1" "$STORAGE_DIR" "$TEST_ROOT/empty" "$TEST_ROOT/large" "$TEST_ROOT/small"
