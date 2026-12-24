@@ -44,7 +44,7 @@ typedef struct {
   int busy;
   int has_expected;
   int send_index;
-  int force_index;
+  uint8_t get_mode;
   int waiting_ack;
   int repair_sent;
   int repairing;
