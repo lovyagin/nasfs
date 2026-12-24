@@ -1,5 +1,0 @@
-CompileFlags:
-  # Prepared by scripts/analyze/setup.sh.
-  CompilationDatabase: build-lint
-Index:
-  Background: Build

@@ -251,7 +251,7 @@ CTest регистрирует `integration_encryption`, который запу
 - Сценарий `crash-checkpoint` ждёт контрольной точки, завершает сервер через SIGKILL и после перезапуска проверяет возобновление PUT и побайтовый GET.
 - На Linux shell-сценарий отдельно подставляет короткую асинхронную запись через `LD_PRELOAD`, проверяет отказ PUT и побайтовую сохранность ранее опубликованной версии. [Инъекция I/O](../tests/fault_injection.c).
 
-[GitHub Actions](../.github/workflows/ci.yml) устанавливает зависимости на Ubuntu runner и запускает lint, Autotools, CMake и сборку с ASan/UBSan. При чтении замеров учитывай настройки бенчмарка. Таймер end-to-end NASFS включает запуск CLI, Argon2id, соединение, аутентификацию и перенос. Скрипт проверяет данные GET. Для локальных статических анализаторов, clangd и Joern см. [ANALYSIS.md](../ANALYSIS.md).
+[GitHub Actions](../.github/workflows/ci.yml) устанавливает зависимости на Ubuntu runner и запускает lint, Autotools, CMake и сборку с ASan/UBSan. При чтении замеров учитывай настройки бенчмарка. Таймер end-to-end NASFS включает запуск CLI, Argon2id, соединение, аутентификацию и перенос. Скрипт проверяет данные GET.
 
 ## Локальные проверки
 
