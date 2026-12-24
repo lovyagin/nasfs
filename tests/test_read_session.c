@@ -209,6 +209,19 @@ int main(int argc, char** argv) {
         after.cache_hits == before.cache_hits + 1 &&
         after.cache_evictions == before.cache_evictions + 1);
 
+  CHECK(nasfs_client_session_configure_cache_policy(
+            session, 5000, NASFS_CLIENT_CACHE_2Q) == 0);
+  CHECK(nasfs_client_file_read(first, 4096, bytes, 1, &size) ==
+        NASFS_CLIENT_READ_OK);
+  nasfs_client_session_read_stats(session, &before);
+  CHECK(nasfs_client_file_read(first, 0, range, 8192, &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == 8192 && matches(range, 0, size, 0));
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.get_requests == before.get_requests + 1 &&
+        after.cache_hits == before.cache_hits + 1 &&
+        after.cache_evictions == before.cache_evictions + 1);
+
   CHECK(nasfs_client_session_configure_cache(session, 8704) == 0);
   nasfs_client_session_read_stats(session, &before);
   CHECK(nasfs_client_file_read(first, 77, bytes, 19, &size) ==
