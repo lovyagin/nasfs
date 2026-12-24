@@ -3095,14 +3095,15 @@ nasfs_client_read_status_t nasfs_client_session_open(
 
 static nasfs_client_read_status_t read_session_status(nasfs_client_t* client) {
   if (!client || client->read_pending) return NASFS_CLIENT_READ_FAILED;
+  if (!uv_is_closing((uv_handle_t*)client->socket) &&
+      client->options->should_cancel &&
+      client->options->should_cancel(client->options->callback_data))
+    return NASFS_CLIENT_READ_CANCELLED;
   uv_run(client->loop, UV_RUN_NOWAIT);
   if (uv_is_closing((uv_handle_t*)client->socket))
     return client->read_status == NASFS_CLIENT_READ_CANCELLED
                ? NASFS_CLIENT_READ_CANCELLED
                : NASFS_CLIENT_READ_FAILED;
-  if (client->options->should_cancel &&
-      client->options->should_cancel(client->options->callback_data))
-    return NASFS_CLIENT_READ_CANCELLED;
   return NASFS_CLIENT_READ_OK;
 }
 
@@ -3206,6 +3207,16 @@ static nasfs_client_read_status_t read_cached_blocks(nasfs_client_file_t* file,
       count = (size_t)(run_end - offset);
       status = fetch_verified_range(file, offset, temporary, count);
       if (status != NASFS_CLIENT_READ_OK) return status;
+      /* Consume the hit that ended the miss run before insertion can evict it. */
+      size_t hit_bytes = 0;
+      if (run_end < end) {
+        nasfs_read_cache_key_t hit = key;
+        hit.block = last_missing + 1;
+        block = nasfs_read_cache_lookup(cache, &hit);
+        hit_bytes = end - run_end < block_size ? (size_t)(end - run_end)
+                                               : block_size;
+        memcpy(temporary + count, block, hit_bytes);
+      }
       size_t position = 0;
       while (position < count) {
         size_t bytes =
@@ -3214,6 +3225,7 @@ static nasfs_client_read_status_t read_cached_blocks(nasfs_client_file_t* file,
         position += bytes;
         key.block++;
       }
+      count += hit_bytes;
     }
     temporary += count;
     offset += count;
