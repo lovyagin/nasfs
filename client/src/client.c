@@ -110,6 +110,7 @@ typedef struct {
   int put_result_pending;
   int get_ack_pending;
   int resolve_pending;
+  int metadata_only;
   int batch_upload_exclusive;
   int has_pending_block_meta;
   int partial;
@@ -720,7 +721,9 @@ static void send_get_req(uv_stream_t* stream) {
   nasfs_client_t* client = stream->data;
   client_transfer_t* transfer = &client->transfer;
   uint8_t req[NASFS_VERSION_GET_SIZE] = {
-      transfer->checkpoint ? NASFS_VERSION_GET_INDEXED : NASFS_VERSION_REQUEST};
+      transfer->metadata_only ? NASFS_VERSION_GET_METADATA
+      : transfer->checkpoint ? NASFS_VERSION_GET_INDEXED
+                             : NASFS_VERSION_REQUEST};
   memcpy(req + 1, transfer->version.id, sizeof(transfer->version.id));
   memcpy(req + 17, transfer->version.digest, sizeof(transfer->version.digest));
   protocol_store_u64(req + 49, transfer->start);
@@ -1562,6 +1565,7 @@ static int begin_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
     if (client->read_session) client->read_status = NASFS_CLIENT_READ_ACCESS;
     return -1;
   }
+  if (transfer->metadata_only) return 0;
   if (client->read_session) {
     if (allocate_memory_index(transfer) < 0) return -1;
     transfer->memory_ready = 1;
@@ -1820,6 +1824,8 @@ static int complete_repair(uv_stream_t* stream, const nasfs_frame_t* done) {
 
 static int verify_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
   client_transfer_t* transfer = &client->transfer;
+  if (transfer->metadata_only)
+    return !transfer->get_ack_pending && frame->payload_len == 0 ? 0 : -1;
   if ((transfer->local_fd < 0 && !transfer->memory_ready) ||
       frame->payload_len != 0 || transfer->has_pending_block_meta ||
       transfer->sequence != transfer->end ||
@@ -3095,14 +3101,15 @@ nasfs_client_read_status_t nasfs_client_session_open(
 
 static nasfs_client_read_status_t read_session_status(nasfs_client_t* client) {
   if (!client || client->read_pending) return NASFS_CLIENT_READ_FAILED;
+  if (!uv_is_closing((uv_handle_t*)client->socket) &&
+      client->options->should_cancel &&
+      client->options->should_cancel(client->options->callback_data))
+    return NASFS_CLIENT_READ_CANCELLED;
   uv_run(client->loop, UV_RUN_NOWAIT);
   if (uv_is_closing((uv_handle_t*)client->socket))
     return client->read_status == NASFS_CLIENT_READ_CANCELLED
                ? NASFS_CLIENT_READ_CANCELLED
                : NASFS_CLIENT_READ_FAILED;
-  if (client->options->should_cancel &&
-      client->options->should_cancel(client->options->callback_data))
-    return NASFS_CLIENT_READ_CANCELLED;
   return NASFS_CLIENT_READ_OK;
 }
 
@@ -3137,6 +3144,7 @@ nasfs_client_read_status_t nasfs_client_file_open(
   if (!handle) return NASFS_CLIENT_READ_FAILED;
   begin_session_read(session);
   session->transfer.resolve_pending = 1;
+  session->transfer.metadata_only = 1;
   send_command((uv_stream_t*)session->socket, NASFS_CMD_RESOLVE,
                (const uint8_t*)name, strlen(name) + 1, 1);
   status = await_session_read(session);
@@ -3206,6 +3214,16 @@ static nasfs_client_read_status_t read_cached_blocks(nasfs_client_file_t* file,
       count = (size_t)(run_end - offset);
       status = fetch_verified_range(file, offset, temporary, count);
       if (status != NASFS_CLIENT_READ_OK) return status;
+      /* Consume the hit that ended the miss run before insertion can evict it. */
+      size_t hit_bytes = 0;
+      if (run_end < end) {
+        nasfs_read_cache_key_t hit = key;
+        hit.block = last_missing + 1;
+        block = nasfs_read_cache_lookup(cache, &hit);
+        hit_bytes = end - run_end < block_size ? (size_t)(end - run_end)
+                                               : block_size;
+        memcpy(temporary + count, block, hit_bytes);
+      }
       size_t position = 0;
       while (position < count) {
         size_t bytes =
@@ -3214,6 +3232,7 @@ static nasfs_client_read_status_t read_cached_blocks(nasfs_client_file_t* file,
         position += bytes;
         key.block++;
       }
+      count += hit_bytes;
     }
     temporary += count;
     offset += count;
