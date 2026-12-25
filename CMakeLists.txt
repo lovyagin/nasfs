@@ -129,7 +129,11 @@ target_link_directories(nasfs_server PRIVATE
 )
 target_link_libraries(nasfs_server PRIVATE nasfs_common PkgConfig::SQLITE ${OPENSSL_LIBRARIES})
 
-add_library(nasfs_client_api STATIC client/src/client.c)
+add_library(nasfs_client_api STATIC
+  client/src/client.c
+  client/src/read_cache.c
+  client/src/read_cache_lru.c
+)
 target_include_directories(nasfs_client_api PUBLIC client/include)
 target_compile_options(nasfs_client_api PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(nasfs_client_api PUBLIC nasfs_common)
@@ -173,6 +177,10 @@ target_link_libraries(test_pake PRIVATE nasfs_common)
 add_executable(test_read_session tests/test_read_session.c)
 target_compile_options(test_read_session PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(test_read_session PRIVATE nasfs_client_api)
+
+add_executable(benchmark_read_cache tests/benchmark_read_cache.c)
+target_compile_options(benchmark_read_cache PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(benchmark_read_cache PRIVATE nasfs_client_api)
 
 add_executable(benchmark tests/benchmark.c)
 target_include_directories(benchmark PRIVATE common/include)

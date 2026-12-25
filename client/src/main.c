@@ -274,30 +274,81 @@ typedef struct {
   uint64_t length;
 } cli_range_t;
 
+static int read_cache_config(size_t* limit) {
+  const char* explicit_path = getenv("NASFS_CLIENT_CONFIG");
+  const char* path = explicit_path ? explicit_path : "nasfs.conf";
+  FILE* config = fopen(path, "r");
+  if (!config) {
+    if (!explicit_path && errno == ENOENT) return 0;
+    perror(path);
+    return -1;
+  }
+  char* line = NULL;
+  size_t capacity = 0;
+  int result = 0;
+  unsigned long line_number = 0;
+  while (getline(&line, &capacity, config) >= 0) {
+    line_number++;
+    char* comment = strchr(line, '#');
+    if (comment) *comment = '\0';
+    char* next;
+    const char* key = strtok_r(line, " \t\r\n", &next);
+    if (!key || strcmp(key, "ReadCacheBytes") != 0) continue;
+    const char* value = strtok_r(NULL, " \t\r\n", &next);
+    uint64_t bytes;
+    if (!value || parse_u64(value, &bytes) < 0 || bytes > SIZE_MAX ||
+        strtok_r(NULL, " \t\r\n", &next)) {
+      fprintf(stderr, "%s:%lu: invalid ReadCacheBytes\n", path, line_number);
+      result = -1;
+      break;
+    }
+    *limit = (size_t)bytes;
+  }
+  if (ferror(config) || !feof(config)) result = -1;
+  free(line);
+  if (fclose(config) != 0) result = -1;
+  return result;
+}
+
 static int read_ranges(const nasfs_client_options_t* options, int argc,
                        char** argv) {
   cli_range_t ranges[NASFS_MAX_BATCH];
-  if (argc < 5 || (argc - 3) % 2 || (argc - 3) / 2 > NASFS_MAX_BATCH) {
+  int stats = argc > 2 && strcmp(argv[2], "--stats") == 0;
+  int name_index = 2 + stats;
+  int first_range = name_index + 1;
+  if (argc < first_range + 2 || (argc - first_range) % 2 ||
+      (argc - first_range) / 2 > NASFS_MAX_BATCH) {
     fprintf(stderr,
-            "Usage: %s read <name> <offset> <length> [<offset> <length> ...]\n",
+            "Usage: %s read [--stats] <name> <offset> <length> [<offset> "
+            "<length> ...]\n",
             argv[0]);
     return 1;
   }
-  size_t count = (size_t)(argc - 3) / 2;
+  size_t count = (size_t)(argc - first_range) / 2;
   for (size_t i = 0; i < count; i++) {
-    if (parse_u64(argv[3 + i * 2], &ranges[i].offset) < 0 ||
-        parse_u64(argv[4 + i * 2], &ranges[i].length) < 0) {
+    if (parse_u64(argv[first_range + i * 2], &ranges[i].offset) < 0 ||
+        parse_u64(argv[first_range + i * 2 + 1], &ranges[i].length) < 0) {
       fprintf(stderr, "Invalid read offset or length\n");
       return 1;
     }
   }
 
+  size_t limit = 0;
+  if (read_cache_config(&limit) < 0) return 1;
+
   nasfs_client_session_t* session = NULL;
   nasfs_client_file_t* file = NULL;
   nasfs_client_read_status_t status =
       nasfs_client_session_open(options, &session);
+  if (status == NASFS_CLIENT_READ_OK &&
+      nasfs_client_session_configure_cache(session, limit) < 0) {
+    fprintf(stderr, "Cannot configure read cache with ReadCacheBytes=%zu\n",
+            limit);
+    status = NASFS_CLIENT_READ_FAILED;
+    goto done;
+  }
   if (status == NASFS_CLIENT_READ_OK)
-    status = nasfs_client_file_open(session, argv[2], &file);
+    status = nasfs_client_file_open(session, argv[name_index], &file);
   if (status != NASFS_CLIENT_READ_OK) goto done;
 
   nasfs_client_read_info_t info;
@@ -326,6 +377,15 @@ static int read_ranges(const nasfs_client_options_t* options, int argc,
   if (fflush(stdout) != 0) status = NASFS_CLIENT_READ_FAILED;
 
 done:
+  if (stats && session) {
+    nasfs_client_read_stats_t reads;
+    nasfs_client_session_read_stats(session, &reads);
+    fprintf(stderr,
+            "GET requests: %llu, cache hits: %llu, cache misses: %llu\n",
+            (unsigned long long)reads.get_requests,
+            (unsigned long long)reads.cache_hits,
+            (unsigned long long)reads.cache_misses);
+  }
   nasfs_client_file_close(file);
   nasfs_client_session_close(session);
   if (status != NASFS_CLIENT_READ_OK)
@@ -361,7 +421,7 @@ int main(int argc, char** argv) {
         "  %s resolve <name>\n"
         "  %s get-version <id> <digest> <offset> <length|all> <local_file>\n"
         "  %s get-resume <checkpoint> <id> <digest> <local_file>\n"
-        "  %s read <name> <offset> <length> [<offset> <length> ...]\n"
+        "  %s read [--stats] <name> <offset> <length> [<offset> <length> ...]\n"
         "  %s collect\n"
         "  %s keygen <private_key> <authorized_keys> [sig_algo]\n",
         argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],

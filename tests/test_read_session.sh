@@ -33,7 +33,7 @@ parent = Path(sys.argv[1])
 (parent / "small").write_bytes(bytes(4096))
 (parent / "large").write_bytes(bytes(256 * 4096))
 for shift in range(2):
-    (parent / str(shift)).write_bytes(bytes((i + shift) % 251 for i in range(8227)))
+    (parent / str(shift)).write_bytes(bytes((i + shift) % 251 for i in range(12323)))
 PYTHON
 
 start_integration_server "$config"
@@ -46,3 +46,15 @@ NASFS_BLOCK_SIZE=4096 "$CLIENT_BIN" put "$TEST_ROOT/1" cli-ranges.bin > "$LOG_DI
 "$CLIENT_BIN" read cli-ranges.bin 1 4 2 3 > "$TEST_ROOT/ranges"
 printf '\002\003\004\005\003\004\005' > "$TEST_ROOT/expected-ranges"
 cmp "$TEST_ROOT/ranges" "$TEST_ROOT/expected-ranges"
+
+printf 'ReadCacheBytes 0\n' >> "$config"
+NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read --stats cli-ranges.bin 1 4 2 3 \
+    > "$TEST_ROOT/cache-off" 2> "$TEST_ROOT/cache-off.stats"
+cmp "$TEST_ROOT/cache-off" "$TEST_ROOT/expected-ranges"
+grep -Fx 'GET requests: 3, cache hits: 0, cache misses: 0' "$TEST_ROOT/cache-off.stats"
+
+printf 'ReadCacheBytes 5000\n' >> "$config"
+NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read --stats cli-ranges.bin 1 4 2 3 \
+    > "$TEST_ROOT/cache-on" 2> "$TEST_ROOT/cache-on.stats"
+cmp "$TEST_ROOT/cache-on" "$TEST_ROOT/expected-ranges"
+grep -Fx 'GET requests: 2, cache hits: 1, cache misses: 1' "$TEST_ROOT/cache-on.stats"

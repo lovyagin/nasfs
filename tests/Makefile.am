@@ -6,7 +6,7 @@ TESTS_ENVIRONMENT = \
 	NASFS_CLIENT_BIN="$(top_builddir)/client/nasfs_client" \
 	NASFS_SESSION_TEST_BIN="$(abs_builddir)/test_read_session"
 
-EXTRA_DIST = benchmark.c benchmark_e2e.sh benchmark_iops.sh benchmark_blocksize.sh \
+EXTRA_DIST = benchmark.c benchmark_read_cache.c benchmark_read_cache.sh benchmark_e2e.sh benchmark_iops.sh benchmark_blocksize.sh \
     test_read_session.sh test_ecc.c benchmark_target.py test_end_to_end.sh test_file_encryption.sh test_lifecycle.sh integration_helpers.sh test_transfer_recovery.py test_versioned_transfers.py test_systemd.sh fault_injection.c fixtures/implicit-4096.b64 fixtures/nasluks-author.b64 fixtures/nasluks-master-salt.b64 fixtures/nasluks-hkdf.b64 fixtures/nasluks-pbkdf2.b64
 
 AM_CPPFLAGS = $(UV_CFLAGS) $(OQS_CFLAGS) $(SODIUM_CFLAGS) -I$(top_srcdir)/common/include -I$(top_srcdir)/server/include

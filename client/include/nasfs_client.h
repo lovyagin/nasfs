@@ -184,4 +184,31 @@ void nasfs_client_file_close(nasfs_client_file_t* file);
 /** Drain outstanding callbacks and release the session and its open files. */
 void nasfs_client_session_close(nasfs_client_session_t* session);
 
+typedef struct {
+  uint64_t get_requests;
+  uint64_t received_bytes;
+  uint64_t sent_bytes;
+  uint64_t cache_hits;
+  uint64_t cache_misses;
+  uint64_t cache_evictions;
+  size_t cache_memory_bytes;
+  size_t cache_limit_bytes;
+} nasfs_client_read_stats_t;
+
+/**
+ * Replace or disable the session's in-memory LRU cache. Zero disables it.
+ * The limit covers cached bytes, entry metadata, lookup and policy storage.
+ * On allocation failure or an unusable limit, return -1 and keep the old cache.
+ * A successful call replaces the cache and resets cache statistics.
+ */
+int nasfs_client_session_configure_cache(nasfs_client_session_t* session,
+                                         size_t limit);
+
+/**
+ * Copy session statistics. Byte counts include NASFS frames sent and
+ * received for GET. GET counters include the metadata GET used by open.
+ */
+void nasfs_client_session_read_stats(const nasfs_client_session_t* session,
+                                     nasfs_client_read_stats_t* stats);
+
 #endif

@@ -40,3 +40,6 @@ PubKeyAuthAlgorithms ML-DSA-65,ML-DSA-44
 VersionRetentionSeconds 86400
 AttemptRetentionSeconds 86400
 VersionQuotaBytes 0
+
+# Client range reads (nasfs_client read). Zero disables the cache.
+# ReadCacheBytes 0

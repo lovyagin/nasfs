@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
         NASFS_CLIENT_READ_OK);
   nasfs_client_read_info_t original;
   nasfs_client_file_info(first, &original);
-  CHECK(original.size == 8227 && original.block_size == 4096 &&
+  CHECK(original.size == 12323 && original.block_size == 4096 &&
         original.ecc == NASFS_ECC_RS_8);
 
   CHECK(nasfs_client_file_read(first, 77, bytes, 19, &size) ==
@@ -188,6 +188,85 @@ int main(int argc, char** argv) {
         NASFS_CLIENT_READ_OK);
   CHECK(size == sizeof(bytes) && matches(bytes, 4090, size, 0));
 
+  nasfs_client_read_stats_t before, after;
+  uint8_t range[12322];
+  nasfs_client_session_read_stats(session, &before);
+  CHECK(nasfs_client_file_read(first, 1, range, sizeof(range), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == sizeof(range) && matches(range, 1, size, 0));
+  nasfs_client_session_read_stats(session, &after);
+  uint64_t uncached_received = after.received_bytes - before.received_bytes;
+  uint64_t uncached_sent = after.sent_bytes - before.sent_bytes;
+
+  CHECK(nasfs_client_session_configure_cache(session, 16384) == 0);
+  before = after;
+  CHECK(nasfs_client_file_read(first, 1, range, sizeof(range), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == sizeof(range) && matches(range, 1, size, 0));
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.get_requests == before.get_requests + 1 &&
+        after.received_bytes - before.received_bytes == uncached_received &&
+        after.sent_bytes - before.sent_bytes == uncached_sent &&
+        after.cache_misses == 4 && after.cache_hits == 0);
+  before = after;
+  CHECK(nasfs_client_file_read(first, 1, range, sizeof(range), &size) ==
+        NASFS_CLIENT_READ_OK);
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.get_requests == before.get_requests &&
+        after.received_bytes == before.received_bytes &&
+        after.sent_bytes == before.sent_bytes && after.cache_hits == 4);
+
+  CHECK(nasfs_client_session_configure_cache(session, 5000) == 0);
+  CHECK(nasfs_client_file_read(first, 4096, bytes, 1, &size) ==
+        NASFS_CLIENT_READ_OK);
+  nasfs_client_session_read_stats(session, &before);
+  CHECK(nasfs_client_file_read(first, 0, range, 8192, &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == 8192 && matches(range, 0, size, 0));
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.get_requests == before.get_requests + 1 &&
+        after.cache_hits == before.cache_hits + 1 &&
+        after.cache_evictions == before.cache_evictions + 1);
+
+  CHECK(nasfs_client_session_configure_cache(session, 8704) == 0);
+  nasfs_client_session_read_stats(session, &before);
+  CHECK(nasfs_client_file_read(first, 77, bytes, 19, &size) ==
+        NASFS_CLIENT_READ_OK);
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.get_requests == before.get_requests + 1 &&
+        after.received_bytes > before.received_bytes &&
+        after.cache_misses == 1);
+
+  before = after;
+  CHECK(nasfs_client_file_read(first, 77, bytes, 19, &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == 19 && matches(bytes, 77, size, 0));
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.get_requests == before.get_requests &&
+        after.received_bytes == before.received_bytes &&
+        after.sent_bytes == before.sent_bytes && after.cache_hits == 1);
+
+  CHECK(nasfs_client_file_read(first, 4090, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == sizeof(bytes) && matches(bytes, 4090, size, 0));
+  CHECK(nasfs_client_file_read(first, 0, bytes, 1, &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(nasfs_client_file_read(first, 8192, bytes, 1, &size) ==
+        NASFS_CLIENT_READ_OK);
+  nasfs_client_session_read_stats(session, &before);
+  CHECK(before.cache_evictions == 1 && before.cache_memory_bytes <= 8704);
+  CHECK(nasfs_client_file_read(first, 77, bytes, 19, &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(nasfs_client_file_read(first, 4096, bytes, 1, &size) ==
+        NASFS_CLIENT_READ_OK);
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.cache_hits == before.cache_hits + 1 &&
+        after.get_requests == before.get_requests + 1 &&
+        after.cache_evictions == 2);
+
+  CHECK(nasfs_client_session_configure_cache(session, 8704) == 0);
+  CHECK(nasfs_client_file_read(first, 0, bytes, 1, &size) ==
+        NASFS_CLIENT_READ_OK);
   writer.ecc = NASFS_ECC_OFF;
   CHECK(publish(&writer, argv[2], "session.bin") == 0);
   CHECK(nasfs_client_file_open(session, "session.bin", &current) ==
@@ -199,21 +278,31 @@ int main(int argc, char** argv) {
   CHECK(memcmp(original.version.digest, latest.version.digest,
                sizeof(latest.version.digest)) != 0);
 
-  CHECK(nasfs_client_file_read(first, 8190, bytes, sizeof(bytes), &size) ==
+  nasfs_client_session_read_stats(session, &before);
+  CHECK(nasfs_client_file_read(current, 0, bytes, 1, &size) ==
         NASFS_CLIENT_READ_OK);
-  CHECK(size == 37 && matches(bytes, 8190, size, 0));
-  CHECK(nasfs_client_file_read(current, 8190, bytes, sizeof(bytes), &size) ==
+  CHECK(size == 1 && bytes[0] == 1);
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.get_requests == before.get_requests + 1);
+  CHECK(nasfs_client_file_read(first, 12286, bytes, sizeof(bytes), &size) ==
         NASFS_CLIENT_READ_OK);
-  CHECK(size == 37 && matches(bytes, 8190, size, 1));
+  CHECK(size == 37 && matches(bytes, 12286, size, 0));
+  CHECK(nasfs_client_file_read(current, 12286, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == 37 && matches(bytes, 12286, size, 1));
   CHECK(nasfs_client_file_read(current, UINT64_MAX, bytes, sizeof(bytes),
                                &size) == NASFS_CLIENT_READ_OK);
   CHECK(size == 0 && observed.handshakes == 1);
 
+  uv_sleep(150);
   observed.cancel = 1;
   CHECK(nasfs_client_file_read(first, 0, bytes, sizeof(bytes), &size) ==
         NASFS_CLIENT_READ_CANCELLED);
   CHECK(size == 0);
   observed.cancel = 0;
+  CHECK(nasfs_client_file_read(first, 0, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == sizeof(bytes) && matches(bytes, 0, size, 0));
   nasfs_client_options_t wrong = reader;
   wrong.auth_password = "different-login";
   CHECK(nasfs_client_session_open(&wrong, &rejected) ==
@@ -224,20 +313,30 @@ int main(int argc, char** argv) {
   nasfs_client_result_t collected;
   CHECK(nasfs_client_run(&writer, &collect, &collected, 1) == 0);
   CHECK(collected.outcome == NASFS_CLIENT_COLLECTED);
-  memset(bytes, 0x7f, sizeof(bytes));
+  nasfs_client_session_read_stats(session, &before);
   CHECK(nasfs_client_file_read(first, 0, bytes, sizeof(bytes), &size) ==
+        NASFS_CLIENT_READ_OK);
+  CHECK(size == sizeof(bytes) && matches(bytes, 0, size, 0));
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.get_requests == before.get_requests);
+  memset(bytes, 0x7f, sizeof(bytes));
+  CHECK(nasfs_client_file_read(first, 4096, bytes, sizeof(bytes), &size) ==
         NASFS_CLIENT_READ_NOT_FOUND);
   CHECK(size == 0 && bytes[0] == 0x7f);
   CHECK(nasfs_client_file_read(current, 0, bytes, sizeof(bytes), &size) ==
         NASFS_CLIENT_READ_OK);
   CHECK(size == sizeof(bytes) && matches(bytes, 0, size, 1));
   CHECK(observed.handshakes == 2); /* includes the refused login */
-
+  CHECK(nasfs_client_session_configure_cache(session, 8704) == 0);
+  nasfs_client_session_read_stats(session, &before);
   CHECK(corrupt_first_block(argv[3], &latest.version) == 0);
   memset(bytes, 0x7f, sizeof(bytes));
   CHECK(nasfs_client_file_read(current, 0, bytes, sizeof(bytes), &size) ==
         NASFS_CLIENT_READ_VERIFICATION);
   CHECK(size == 0);
+  nasfs_client_session_read_stats(session, &after);
+  CHECK(after.cache_misses == 1 && after.cache_hits == 0 &&
+        after.cache_memory_bytes == before.cache_memory_bytes);
   for (size_t i = 0; i < sizeof(bytes); i++) CHECK(bytes[i] == 0x7f);
   rc = 0;
 
