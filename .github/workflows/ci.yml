@@ -1,0 +1,247 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      full: ${{ steps.classify.outputs.full }}
+      publish: ${{ steps.classify.outputs.publish }}
+      image: ${{ steps.image.outputs.name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the CI image name
+        id: image
+        run: |
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+          printf 'name=ghcr.io/%s/nasfs-ci:ubuntu-24.04\n' "$owner" >> "$GITHUB_OUTPUT"
+      - name: Classify the change
+        id: classify
+        run: python3 .github/scripts/classify-changes.py
+
+  docs:
+    name: Documentation
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Doxygen 1.18.0
+        run: bash .github/scripts/install-doxygen.sh
+      - name: Build and check HTML
+        run: |
+          cmake -S . -B build-docs -DNASFS_DOCS_ONLY=ON
+          cmake --build build-docs --target docs
+      - name: Record the verified documentation revision
+        if: needs.changes.outputs.publish == 'true'
+        run: git rev-parse --verify 'HEAD^{commit}' > build-docs/docs/html/source-revision.txt
+      - name: Save verified documentation for Pages
+        if: needs.changes.outputs.publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-documentation
+          path: build-docs/docs/html
+          if-no-files-found: error
+
+  lint:
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
+    container: &ci_container
+      image: ${{ needs.changes.outputs.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - &sqlite_development_files
+        name: Ensure SQLite development files
+        run: |
+          if ! pkg-config --exists 'sqlite3 >= 3.38'; then
+            apt-get update
+            apt-get install -y --no-install-recommends libsqlite3-dev
+          fi
+
+      - name: Check C formatting
+        run: |
+          git -c safe.directory='*' ls-files '*.c' '*.h' ':!vendor/blake3/**' | xargs clang-format --dry-run --Werror
+
+      - name: Configure clang-tidy database
+        run: >
+          cmake -S . -B build-lint
+          -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DNASFS_INSTALL_SYSTEMD=OFF
+
+      - name: Run clang-tidy
+        run: |
+          git -c safe.directory='*' ls-files '*.c' ':!vendor/blake3/**' | xargs clang-tidy -p build-lint --quiet --warnings-as-errors='*'
+
+      - name: Shellcheck scripts
+        run: |
+          shellcheck autogen.sh
+          shellcheck autoclean.sh
+          shellcheck -x tests/test_end_to_end.sh tests/test_file_encryption.sh tests/test_lifecycle.sh tests/test_systemd.sh
+
+  autotools:
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
+    container: *ci_container
+    steps:
+      - uses: actions/checkout@v5
+      - *sqlite_development_files
+
+      - name: Configure
+        run: |
+          autoreconf -fi
+          ./configure --disable-systemd
+
+      - name: Build
+        run: make -j"$(nproc)"
+
+      - name: Test
+        run: make check
+
+      - name: Install to staging
+        run: |
+          make install DESTDIR="$PWD/install-root"
+          test -f "$PWD/install-root/usr/local/bin/nasfs_server"
+          test -f "$PWD/install-root/usr/local/bin/nasfs_client"
+          test -f "$PWD/install-root/usr/local/bin/nasfsctl"
+          test -f "$PWD/install-root/usr/local/etc/nasfs/nasfs.conf"
+          test -d "$PWD/install-root/usr/local/share/nasfs/storage"
+          test ! -e "$PWD/install-root/usr/local/lib/systemd/system/nasfs.service"
+
+  cmake:
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
+    container: *ci_container
+    steps:
+      - uses: actions/checkout@v5
+      - *sqlite_development_files
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DNASFS_INSTALL_SYSTEMD=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Install to staging
+        run: |
+          cmake --install build --prefix "$PWD/install-root"
+          test -f "$PWD/install-root/bin/nasfs_server"
+          test -f "$PWD/install-root/bin/nasfs_client"
+          test -f "$PWD/install-root/bin/nasfsctl"
+          test -f "$PWD/install-root/etc/nasfs/nasfs.conf"
+          test -d "$PWD/install-root/share/nasfs/storage"
+          test -f "$PWD/install-root/lib/systemd/system/nasfs.service"
+
+  sanitizers:
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      LD_LIBRARY_PATH: /usr/local/lib:/usr/local/lib64
+    container: *ci_container
+    steps:
+      - uses: actions/checkout@v5
+      - *sqlite_development_files
+
+      - name: Configure sanitizer build
+        run: >
+          cmake -S . -B build-sanitize
+          -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DNASFS_INSTALL_SYSTEMD=OFF
+          -DNASFS_ENABLE_SANITIZERS=ON
+
+      - name: Build sanitizer targets
+        run: cmake --build build-sanitize
+
+      - name: Run sanitizer tests
+        env:
+          ASAN_OPTIONS: detect_leaks=1:check_initialization_order=1:strict_init_order=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --test-dir build-sanitize --output-on-failure
+
+  status:
+    name: CI status
+    if: always()
+    needs: [changes, docs, lint, autotools, cmake, sanitizers]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the expected job outcomes
+        env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          FULL_CI: ${{ needs.changes.outputs.full }}
+          DOCUMENTATION: ${{ needs.docs.result }}
+          LINT: ${{ needs.lint.result }}
+          AUTOTOOLS: ${{ needs.autotools.result }}
+          CMAKE: ${{ needs.cmake.result }}
+          SANITIZERS: ${{ needs.sanitizers.result }}
+        run: |
+          if [[ "$CLASSIFICATION" != success || "$DOCUMENTATION" != success ]]; then
+            echo "Classification: $CLASSIFICATION. Documentation: $DOCUMENTATION."
+            exit 1
+          fi
+          case "$FULL_CI" in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *) echo "Missing or invalid classification."; exit 1 ;;
+          esac
+          if [[ "$LINT" != "$expected" || "$AUTOTOOLS" != "$expected" ||
+                "$CMAKE" != "$expected" || "$SANITIZERS" != "$expected" ]]; then
+            echo "Expected $expected. lint=$LINT autotools=$AUTOTOOLS cmake=$CMAKE sanitizers=$SANITIZERS."
+            exit 1
+          fi
+
+  pages:
+    name: Documentation Pages
+    needs: [changes, status]
+    # CI status validates intentionally skipped build jobs on documentation-only pushes.
+    if: >-
+      !cancelled() && needs.changes.result == 'success' &&
+      needs.status.result == 'success' && needs.changes.outputs.publish == 'true'
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

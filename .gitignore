@@ -1,48 +1,115 @@
-# Prerequisites
-*.d
-
-# Object files
+# Build and binary files
+build*/
+out/
+bin/
 *.o
+*.lo
+*.la
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+
+# Executables
+nasfs_server
+nasfs_client
+
+# NASFS specific
+storage/
+nasfs.log
+nasfs.pid
+
+# Autotools generated files
+Makefile
+Makefile.in
+/aclocal.m4
+/autom4te.cache/
+/build-aux/
+/config.h
+/config.h.in
+/config.log
+/config.status
+/configure
+/m4/
+/stamp-h1
+/ar-lib
+/compile
+/config.guess
+/config.sub
+/depcomp
+/install-sh
+/ltmain.sh
+/missing
+/test-driver
+.deps/
+.libs/
+*.dirstamp
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+cmake_install.cmake
+install_manifest.txt
+CTestTestfile.cmake
+_CPack_Packages/
+CPackConfig.cmake
+CPackSourceConfig.cmake
+
+# Test artifacts
+tests/workspace/
+tests/test-suite.log
+tests/*.log
+tests/*.trs
+
+# Cache and temporary files
+.cache/
+*.tmp
+*.bak
+*.swp
+*~
+
+# Compilation database
+compile_commands.json
+
+# IDE and editor files
+.idea/
+.vscode/
+*.code-workspace
+.zed
+.clangd
+
+# environment variables
+.env
+
+# MacOS files
+.DS_Store
+
+# Report
+*report*
+
+# Existing fork patterns
+*.d
 *.ko
 *.obj
 *.elf
-
-# Linker output
 *.ilk
 *.map
 *.exp
-
-# Precompiled Headers
 *.gch
 *.pch
-
-# Libraries
 *.lib
-*.a
-*.la
-*.lo
-
-# Shared objects (inc. Windows DLLs)
-*.dll
-*.so
 *.so.*
-*.dylib
-
-# Executables
-*.exe
 *.out
 *.app
 *.i*86
 *.x86_64
 *.hex
-
-# Debug files
 *.dSYM/
 *.su
 *.idb
 *.pdb
-
-# Kernel Module Compile Results
 *.mod*
 *.cmd
 .tmp_versions/

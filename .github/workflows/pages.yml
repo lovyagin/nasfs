@@ -1,0 +1,68 @@
+name: Documentation Pages
+
+on:
+  workflow_call:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: documentation-pages
+      queue: max
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check whether the verified commit is still current
+        id: current
+        run: |
+          revision=$(git rev-parse --verify 'HEAD^{commit}')
+          remote_ref=$(git ls-remote origin "$GITHUB_REF" "$GITHUB_REF^{}")
+          remote_revision=$(awk -v ref="$GITHUB_REF" '
+            $2 == ref { direct = $1 }
+            $2 == ref "^{}" { peeled = $1 }
+            END { print (peeled == "" ? direct : peeled) }
+          ' <<< "$remote_ref")
+          if [[ "$revision" == "$remote_revision" ]]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download verified documentation
+        if: steps.current.outputs.publish == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-documentation
+          path: ${{ runner.temp }}/nasfs-verified-docs
+      - name: Assemble site with the last published snapshot
+        if: steps.current.outputs.publish == 'true'
+        run: |
+          bash .github/scripts/prepare-pages.sh \
+            "$RUNNER_TEMP/nasfs-verified-docs" "$RUNNER_TEMP/nasfs-snapshots"
+          mkdir "$RUNNER_TEMP/nasfs-pages"
+          git -C "$RUNNER_TEMP/nasfs-snapshots" archive HEAD |
+            tar -x -C "$RUNNER_TEMP/nasfs-pages"
+          python3 .github/scripts/render-pages.py "$RUNNER_TEMP/nasfs-pages"
+          python3 docs/check-html.py "$RUNNER_TEMP/nasfs-pages"
+      - name: Upload Pages artifact
+        if: steps.current.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/nasfs-pages
+      - name: Deploy verified HTML
+        if: steps.current.outputs.publish == 'true'
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Record the published snapshot
+        if: steps.current.outputs.publish == 'true'
+        run: |
+          for attempt in 1 2 3; do
+            if git -C "$RUNNER_TEMP/nasfs-snapshots" push origin HEAD:refs/heads/pages-snapshots; then
+              exit 0
+            fi
+            sleep "$attempt"
+          done
+          exit 1
