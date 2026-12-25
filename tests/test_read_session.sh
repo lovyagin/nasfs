@@ -48,13 +48,13 @@ printf '\002\003\004\005\003\004\005' > "$TEST_ROOT/expected-ranges"
 cmp "$TEST_ROOT/ranges" "$TEST_ROOT/expected-ranges"
 
 printf 'ReadCacheBytes 0\n' >> "$config"
-NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read --stats session.bin 1 4 2 3 \
+NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read --stats cli-ranges.bin 1 4 2 3 \
     > "$TEST_ROOT/cache-off" 2> "$TEST_ROOT/cache-off.stats"
 cmp "$TEST_ROOT/cache-off" "$TEST_ROOT/expected-ranges"
 grep -Fx 'GET requests: 3, cache hits: 0, cache misses: 0' "$TEST_ROOT/cache-off.stats"
 
 printf 'ReadCacheBytes 5000\n' >> "$config"
-NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read --stats session.bin 1 4 2 3 \
+NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read --stats cli-ranges.bin 1 4 2 3 \
     > "$TEST_ROOT/cache-on" 2> "$TEST_ROOT/cache-on.stats"
 cmp "$TEST_ROOT/cache-on" "$TEST_ROOT/expected-ranges"
 grep -Fx 'GET requests: 2, cache hits: 1, cache misses: 1' "$TEST_ROOT/cache-on.stats"
