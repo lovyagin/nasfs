@@ -309,7 +309,6 @@ int main(int argc, char** argv) {
         NASFS_CLIENT_READ_ACCESS);
   CHECK(rejected == NULL);
 
-
   const nasfs_client_request_t collect = {.operation = NASFS_CLIENT_COLLECT};
   nasfs_client_result_t collected;
   CHECK(nasfs_client_run(&writer, &collect, &collected, 1) == 0);

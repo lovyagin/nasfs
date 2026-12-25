@@ -318,7 +318,9 @@ static int read_ranges(const nasfs_client_options_t* options, int argc,
   int first_range = name_index + 1;
   if (argc < first_range + 2 || (argc - first_range) % 2 ||
       (argc - first_range) / 2 > NASFS_MAX_BATCH) {
-    fprintf(stderr, "Usage: %s read [--stats] <name> <offset> <length> [<offset> <length> ...]\n",
+    fprintf(stderr,
+            "Usage: %s read [--stats] <name> <offset> <length> [<offset> "
+            "<length> ...]\n",
             argv[0]);
     return 1;
   }
@@ -336,7 +338,8 @@ static int read_ranges(const nasfs_client_options_t* options, int argc,
 
   nasfs_client_session_t* session = NULL;
   nasfs_client_file_t* file = NULL;
-  nasfs_client_read_status_t status = nasfs_client_session_open(options, &session);
+  nasfs_client_read_status_t status =
+      nasfs_client_session_open(options, &session);
   if (status == NASFS_CLIENT_READ_OK &&
       nasfs_client_session_configure_cache(session, limit) < 0) {
     fprintf(stderr, "Cannot configure read cache with ReadCacheBytes=%zu\n",
@@ -377,7 +380,8 @@ done:
   if (stats && session) {
     nasfs_client_read_stats_t reads;
     nasfs_client_session_read_stats(session, &reads);
-    fprintf(stderr, "GET requests: %llu, cache hits: %llu, cache misses: %llu\n",
+    fprintf(stderr,
+            "GET requests: %llu, cache hits: %llu, cache misses: %llu\n",
             (unsigned long long)reads.get_requests,
             (unsigned long long)reads.cache_hits,
             (unsigned long long)reads.cache_misses);
