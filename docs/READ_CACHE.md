@@ -14,12 +14,14 @@
 
 ```text
 ReadCacheBytes 1048576
+ReadCachePolicy 2q
 ```
 
 ```sh
 nasfs_client read --stats file.bin 0 4096 0 4096 > ranges.bin
 ```
 
+`ReadCachePolicy` принимает `lru` (по умолчанию) или `2q`.
 Оба диапазона читаются в одной сессии. `--stats` выводит в stderr число GET
 (включая запрос метаданных), попаданий и промахов. Команды пакетной
 передачи продолжают использовать свой путь чтения.

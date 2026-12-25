@@ -43,3 +43,4 @@ VersionQuotaBytes 0
 
 # Client range reads (nasfs_client read). Zero disables the cache.
 # ReadCacheBytes 0
+# ReadCachePolicy lru
