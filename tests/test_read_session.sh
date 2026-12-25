@@ -42,6 +42,7 @@ start_integration_server "$config"
 export NASFS_AUTH_METHOD=password NASFS_AUTH_USER=read-session
 export NASFS_AUTH_PASSWORD=test-login NASFS_ENCRYPTION_KEY=test-file-secret
 export NASFS_KEX_ALGORITHMS=ML-KEM-512
-"$CLIENT_BIN" read session.bin 1 4 2 3 > "$TEST_ROOT/ranges"
+NASFS_BLOCK_SIZE=4096 "$CLIENT_BIN" put "$TEST_ROOT/1" cli-ranges.bin > "$LOG_DIR/cli-put.log"
+"$CLIENT_BIN" read cli-ranges.bin 1 4 2 3 > "$TEST_ROOT/ranges"
 printf '\002\003\004\005\003\004\005' > "$TEST_ROOT/expected-ranges"
 cmp "$TEST_ROOT/ranges" "$TEST_ROOT/expected-ranges"
