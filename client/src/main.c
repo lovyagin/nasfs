@@ -274,7 +274,8 @@ typedef struct {
   uint64_t length;
 } cli_range_t;
 
-static int read_cache_config(size_t* limit) {
+static int read_cache_config(size_t* limit,
+                             nasfs_client_cache_policy_t* policy) {
   const char* explicit_path = getenv("NASFS_CLIENT_CONFIG");
   const char* path = explicit_path ? explicit_path : "nasfs.conf";
   FILE* config = fopen(path, "r");
@@ -293,16 +294,28 @@ static int read_cache_config(size_t* limit) {
     if (comment) *comment = '\0';
     char* next;
     const char* key = strtok_r(line, " \t\r\n", &next);
-    if (!key || strcmp(key, "ReadCacheBytes") != 0) continue;
+    if (!key) continue;
+    int is_limit = strcmp(key, "ReadCacheBytes") == 0;
+    if (!is_limit && strcmp(key, "ReadCachePolicy") != 0) continue;
     const char* value = strtok_r(NULL, " \t\r\n", &next);
-    uint64_t bytes;
-    if (!value || parse_u64(value, &bytes) < 0 || bytes > SIZE_MAX ||
-        strtok_r(NULL, " \t\r\n", &next)) {
-      fprintf(stderr, "%s:%lu: invalid ReadCacheBytes\n", path, line_number);
-      result = -1;
-      break;
+    if (value && !strtok_r(NULL, " \t\r\n", &next)) {
+      uint64_t bytes;
+      if (is_limit && parse_u64(value, &bytes) == 0 && bytes <= SIZE_MAX) {
+        *limit = (size_t)bytes;
+        continue;
+      }
+      if (!is_limit && strcmp(value, "lru") == 0) {
+        *policy = NASFS_CLIENT_CACHE_LRU;
+        continue;
+      }
+      if (!is_limit && strcmp(value, "2q") == 0) {
+        *policy = NASFS_CLIENT_CACHE_2Q;
+        continue;
+      }
     }
-    *limit = (size_t)bytes;
+    fprintf(stderr, "%s:%lu: invalid %s\n", path, line_number, key);
+    result = -1;
+    break;
   }
   if (ferror(config) || !feof(config)) result = -1;
   free(line);
@@ -334,14 +347,15 @@ static int read_ranges(const nasfs_client_options_t* options, int argc,
   }
 
   size_t limit = 0;
-  if (read_cache_config(&limit) < 0) return 1;
+  nasfs_client_cache_policy_t policy = NASFS_CLIENT_CACHE_LRU;
+  if (read_cache_config(&limit, &policy) < 0) return 1;
 
   nasfs_client_session_t* session = NULL;
   nasfs_client_file_t* file = NULL;
   nasfs_client_read_status_t status =
       nasfs_client_session_open(options, &session);
   if (status == NASFS_CLIENT_READ_OK &&
-      nasfs_client_session_configure_cache(session, limit) < 0) {
+      nasfs_client_session_configure_cache_policy(session, limit, policy) < 0) {
     fprintf(stderr, "Cannot configure read cache with ReadCacheBytes=%zu\n",
             limit);
     status = NASFS_CLIENT_READ_FAILED;

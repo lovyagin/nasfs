@@ -10,7 +10,8 @@ typedef struct {
 
 typedef struct nasfs_read_cache nasfs_read_cache_t;
 
-nasfs_read_cache_t* nasfs_read_cache_create(size_t limit);
+nasfs_read_cache_t* nasfs_read_cache_create(size_t limit,
+                                            nasfs_client_cache_policy_t policy);
 void nasfs_read_cache_destroy(nasfs_read_cache_t* cache);
 
 const uint8_t* nasfs_read_cache_lookup(nasfs_read_cache_t* cache,

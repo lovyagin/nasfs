@@ -204,6 +204,16 @@ typedef struct {
 int nasfs_client_session_configure_cache(nasfs_client_session_t* session,
                                          size_t limit);
 
+typedef enum {
+  NASFS_CLIENT_CACHE_LRU,
+  NASFS_CLIENT_CACHE_2Q
+} nasfs_client_cache_policy_t;
+
+/** Configure the read cache with the chosen eviction policy and byte limit. */
+int nasfs_client_session_configure_cache_policy(
+    nasfs_client_session_t* session, size_t limit,
+    nasfs_client_cache_policy_t policy);
+
 /**
  * Copy session statistics. Byte counts include NASFS frames sent and
  * received for GET. GET counters include the metadata GET used by open.

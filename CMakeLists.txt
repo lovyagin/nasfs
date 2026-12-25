@@ -133,6 +133,7 @@ add_library(nasfs_client_api STATIC
   client/src/client.c
   client/src/read_cache.c
   client/src/read_cache_lru.c
+  client/src/read_cache_2q.c
 )
 target_include_directories(nasfs_client_api PUBLIC client/include)
 target_compile_options(nasfs_client_api PRIVATE -Wall -Wextra -Wpedantic)

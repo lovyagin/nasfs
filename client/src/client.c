@@ -3304,8 +3304,18 @@ void nasfs_client_session_close(nasfs_client_session_t* session) {
 
 int nasfs_client_session_configure_cache(nasfs_client_session_t* session,
                                          size_t limit) {
-  if (!session || session->read_pending) return -1;
-  nasfs_read_cache_t* cache = limit ? nasfs_read_cache_create(limit) : NULL;
+  return nasfs_client_session_configure_cache_policy(session, limit,
+                                                     NASFS_CLIENT_CACHE_LRU);
+}
+
+int nasfs_client_session_configure_cache_policy(
+    nasfs_client_session_t* session, size_t limit,
+    nasfs_client_cache_policy_t policy) {
+  if (!session || session->read_pending ||
+      (policy != NASFS_CLIENT_CACHE_LRU && policy != NASFS_CLIENT_CACHE_2Q))
+    return -1;
+  nasfs_read_cache_t* cache =
+      limit ? nasfs_read_cache_create(limit, policy) : NULL;
   if (limit && !cache) return -1;
   nasfs_read_cache_destroy(session->read_cache);
   session->read_cache = cache;

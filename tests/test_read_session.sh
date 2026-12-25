@@ -58,3 +58,23 @@ NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read --stats cli-ranges.bin 1 4 2 3 
     > "$TEST_ROOT/cache-on" 2> "$TEST_ROOT/cache-on.stats"
 cmp "$TEST_ROOT/cache-on" "$TEST_ROOT/expected-ranges"
 grep -Fx 'GET requests: 2, cache hits: 1, cache misses: 1' "$TEST_ROOT/cache-on.stats"
+
+printf 'ReadCacheBytes 8704\nReadCachePolicy lru\n' >> "$config"
+NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read --stats cli-ranges.bin 0 1 0 1 4096 1 8192 1 0 1 \
+    > "$TEST_ROOT/lru" 2> "$TEST_ROOT/lru.stats"
+grep -Fx 'GET requests: 5, cache hits: 1, cache misses: 4' "$TEST_ROOT/lru.stats"
+
+printf 'ReadCachePolicy 2q\n' >> "$config"
+NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read --stats cli-ranges.bin 0 1 0 1 4096 1 8192 1 0 1 \
+    > "$TEST_ROOT/2q" 2> "$TEST_ROOT/2q.stats"
+cmp "$TEST_ROOT/lru" "$TEST_ROOT/2q"
+grep -Fx 'GET requests: 4, cache hits: 2, cache misses: 3' "$TEST_ROOT/2q.stats"
+
+printf 'ReadCachePolicy invalid\n' >> "$config"
+if NASFS_CLIENT_CONFIG="$config" "$CLIENT_BIN" read cli-ranges.bin 0 1 \
+    > "$TEST_ROOT/invalid" 2> "$TEST_ROOT/invalid.log"; then
+    echo "Expected the client to reject an invalid cache policy" >&2
+    exit 1
+fi
+grep -F 'invalid ReadCachePolicy' "$TEST_ROOT/invalid.log"
+test ! -s "$TEST_ROOT/invalid"
