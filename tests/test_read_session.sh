@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SERVER_BIN="${NASFS_SERVER_BIN:-$ROOT_DIR/server/nasfs_server}"
+CLIENT_BIN="${NASFS_CLIENT_BIN:-$ROOT_DIR/client/nasfs_client}"
+SESSION_BIN="${NASFS_SESSION_TEST_BIN:-$ROOT_DIR/tests/test_read_session}"
+# shellcheck source-path=SCRIPTDIR
+source "$ROOT_DIR/tests/integration_helpers.sh"
+setup_integration
+
+config="$TEST_ROOT/server.conf"
+cat > "$config" <<CONFIG
+ListenAddr 127.0.0.1
+Port 0
+MaxConn 10
+LogFile $LOG_DIR/server.log
+LogLevel Info
+DaemonMode No
+PidFile $TEST_ROOT/server.pid
+StorageDir $STORAGE_DIR
+AuthMethods password
+AuthPassword test-login
+VersionRetentionSeconds 0
+CONFIG
+
+python3 - "$TEST_ROOT" <<'PYTHON'
+from pathlib import Path
+import sys
+
+parent = Path(sys.argv[1])
+(parent / "empty").touch()
+(parent / "small").write_bytes(bytes(4096))
+(parent / "large").write_bytes(bytes(256 * 4096))
+for shift in range(2):
+    (parent / str(shift)).write_bytes(bytes((i + shift) % 251 for i in range(8227)))
+PYTHON
+
+start_integration_server "$config"
+"$SESSION_BIN" "$TEST_ROOT/0" "$TEST_ROOT/1" "$STORAGE_DIR" "$TEST_ROOT/empty" "$TEST_ROOT/large" "$TEST_ROOT/small"
+
+export NASFS_AUTH_METHOD=password NASFS_AUTH_USER=read-session
+export NASFS_AUTH_PASSWORD=test-login NASFS_ENCRYPTION_KEY=test-file-secret
+export NASFS_KEX_ALGORITHMS=ML-KEM-512
+NASFS_BLOCK_SIZE=4096 "$CLIENT_BIN" put "$TEST_ROOT/1" cli-ranges.bin > "$LOG_DIR/cli-put.log"
+"$CLIENT_BIN" read cli-ranges.bin 1 4 2 3 > "$TEST_ROOT/ranges"
+printf '\002\003\004\005\003\004\005' > "$TEST_ROOT/expected-ranges"
+cmp "$TEST_ROOT/ranges" "$TEST_ROOT/expected-ranges"

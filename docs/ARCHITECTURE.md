@@ -4,7 +4,7 @@
 
 | Участок | Где начать |
 | --- | --- |
-| CLI и клиентский API | [client/src/main.c](../client/src/main.c) разбирает команды и окружение. [nasfs_client.h](../client/include/nasfs_client.h) объявляет `nasfs_client_run`, операции, результаты и callbacks. [client/src/client.c](../client/src/client.c) ведёт соединение и очередь, шифрует PUT и проверяет, расшифровывает и публикует GET |
+| CLI и клиентский API | [client/src/main.c](../client/src/main.c) разбирает команды и окружение. [nasfs_client.h](../client/include/nasfs_client.h) объявляет `nasfs_client_run`, сессию чтения, операции, результаты и callbacks. [client/src/client.c](../client/src/client.c) ведёт соединение и очередь, шифрует PUT и проверяет, расшифровывает и публикует GET |
 | Запуск сервера | [server/src/main.c](../server/src/main.c) читает конфиг, загружает ключи, отделяет демон, открывает каталог версий и запускает listener. [daemon.c](../server/src/utils/daemon.c) реализует fork и подтверждение готовности |
 | TCP-сессия | [session.c](../server/src/network/session.c) владеет TCP, буфером приёма, handshake и AUTH. `session_on_read → process_session_frames → protocol_parse_frame → session_dispatch_frame` приводит к `nasfs_file_service_dispatch` |
 | Файловый сервис | [file_service.c](../server/src/file_service.c) открывает версии, проверяет записи PUT, планирует файловые запросы и передаёт GET. Контекст [file_service.h](../server/include/file_service.h) входит в серверную сессию |

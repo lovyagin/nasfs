@@ -31,7 +31,7 @@ make
 make check
 ```
 
-Autotools собирает программы из `server/` и `client/` с общей архивной библиотекой из `common/`. Сборка определяет `HAVE_CONFIG_H`. `make check` регистрирует пять модульных и три интеграционных теста. Цели теста ECC, микробенчмарка и оптимизатора определены в CMake. Путь systemd unit настраивается `NASFS_SYSTEMD_UNIT_DIR` в CMake или `--with-systemdsystemunitdir` в Autotools. [Настройки Autotools](../configure.ac), [установка](../Makefile.am), [список тестов](../tests/Makefile.am).
+Autotools собирает программы из `server/` и `client/` с общей архивной библиотекой из `common/`. Сборка определяет `HAVE_CONFIG_H`. `make check` регистрирует пять модульных и четыре интеграционных теста. Цели теста ECC, микробенчмарка и оптимизатора определены в CMake. Путь systemd unit настраивается `NASFS_SYSTEMD_UNIT_DIR` в CMake или `--with-systemdsystemunitdir` в Autotools. [Настройки Autotools](../configure.ac), [установка](../Makefile.am), [список тестов](../tests/Makefile.am).
 
 ## Серверный конфиг
 
@@ -241,6 +241,7 @@ Ed25519-файлы содержат ровно 32 сырых байта. `nasfs_
 | [unit_encryption](../tests/test_encryption.c), [unit_config](../tests/test_config.c), [unit_ecc](../tests/test_ecc.c) | Шифрование блоков, фрейминг, директивы сервера, XOR-чётность и восстановление |
 | [integration_e2e](../tests/test_end_to_end.sh) | PUT/GET с побайтовой проверкой, методы входа, совпадения имён и пакетные операции |
 | [integration_encryption](../tests/test_file_encryption.sh) | Варианты шифра и хеша, диапазоны, конфликты версий, локальная и серверная публикация, контрольные точки и ECC |
+| [integration_read_session](../tests/test_read_session.c) | Один handshake, чтение диапазонов в память, закреплённые версии, EOF и отказ проверки |
 | [integration_lifecycle](../tests/test_lifecycle.sh) | Запуск, сигналы, PID, daemon readiness и локальная проверка скрипта управления |
 | [Сценарий systemd](../tests/test_systemd.sh) | Отдельный запуск с Linux user manager и установленным префиксом. Есть перенос данных и рестарт |
 | [benchmark](../tests/benchmark.c), [nasfs_optimizer](../utils/nasfs_optimizer.c) | Локальные измерения примитивов и компонентов |

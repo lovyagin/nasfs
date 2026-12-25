@@ -559,9 +559,11 @@ static void start_get(client_session_t* session, const open_request_t* work) {
   files->waiting_ack = 0;
   files->repairing = 0;
   files->repair_sent = 0;
-  files->send_index = nasfs_version_record_count(&header) &&
-                      (files->force_index || start != 0 ||
-                       length != header.size || header.ecc != NASFS_ECC_OFF);
+  files->send_index =
+      files->get_mode != NASFS_VERSION_GET_METADATA &&
+      nasfs_version_record_count(&header) &&
+      (files->get_mode == NASFS_VERSION_GET_INDEXED || start != 0 ||
+       length != header.size || header.ecc != NASFS_ECC_OFF);
   files->sequence = files->send_index ? 0 : files->first;
   session->state = SESSION_STATE_SENDING_FILE;
   session_send_frame(session, NASFS_CMD_GET_ACK, work->bytes,
@@ -726,15 +728,20 @@ void nasfs_file_service_dispatch(client_session_t* session,
     case NASFS_CMD_GET_REQ:
       if (frame.payload_len != NASFS_VERSION_GET_SIZE ||
           (frame.payload[0] != NASFS_VERSION_REQUEST &&
-           frame.payload[0] != NASFS_VERSION_GET_INDEXED)) {
+           frame.payload[0] != NASFS_VERSION_GET_INDEXED &&
+           frame.payload[0] != NASFS_VERSION_GET_METADATA)) {
         send_error(session, "Unsupported transfer format");
         return;
       }
-      files->force_index = frame.payload[0] == NASFS_VERSION_GET_INDEXED;
+      files->get_mode = frame.payload[0];
       memcpy(files->header.id, frame.payload + 1, 16);
       memcpy(files->version, frame.payload + 17, 32);
       start = protocol_load_u64(frame.payload + 49);
       length = protocol_load_u64(frame.payload + 57);
+      if (files->get_mode == NASFS_VERSION_GET_METADATA && (start || length)) {
+        send_error(session, "Invalid metadata range");
+        return;
+      }
       break;
     case NASFS_CMD_COLLECT:
       if (frame.payload_len != 0) {

@@ -74,6 +74,11 @@ typedef struct {
   const char* download_checkpoint_name;
   const char* checkpoint;
   FILE* index_file;
+  uint8_t* memory_index;
+  uint64_t index_first;
+  uint64_t index_end;
+  uint8_t* output_buffer;
+  int memory_ready;
   uint8_t* parity[NASFS_ECC_MAX_PARITY];
   uint8_t* repair_rows[NASFS_ECC_MAX_DATA + NASFS_ECC_MAX_PARITY];
   uint64_t file_offset;
@@ -104,6 +109,7 @@ typedef struct {
   int put_result_pending;
   int get_ack_pending;
   int resolve_pending;
+  int metadata_only;
   int batch_upload_exclusive;
   int has_pending_block_meta;
   int partial;
@@ -121,7 +127,13 @@ typedef struct {
   char download_staging_name[64];
 } client_transfer_t;
 
-typedef struct {
+struct nasfs_client_file {
+  nasfs_client_session_t* session;
+  nasfs_client_file_t* next;
+  nasfs_client_read_info_t info;
+};
+
+struct nasfs_client_session {
   client_transfer_t transfer;
   const nasfs_client_options_t* options;
   const nasfs_client_request_t* batch_queue;
@@ -135,6 +147,11 @@ typedef struct {
 
   /* Connection and loop state */
   uv_loop_t* loop;
+  uv_loop_t event_loop;
+  nasfs_client_file_t* open_files;
+  int read_session;
+  int read_pending;
+  nasfs_client_read_status_t read_status;
   uv_tcp_t sockets[2];
   uv_tcp_t* socket;
   uv_connect_t connect_request;
@@ -182,8 +199,9 @@ typedef struct {
 
   /* File Encryption/Integrity State */
   uint8_t master_key[32];
+};
 
-} nasfs_client_t;
+typedef nasfs_client_session_t nasfs_client_t;
 
 static const uint8_t upload_journal_magic[8] = {'N', 'A', 'S', 'P',
                                                 'U', 'T', '2', 0};
@@ -196,7 +214,8 @@ static void report_event(nasfs_client_t* client, nasfs_client_event_t event,
                          uint64_t bytes) {
   const nasfs_client_options_t* options = client->options;
   if (options->notify)
-    options->notify(options->callback_data, event, client->batch_idx - 1, bytes,
+    options->notify(options->callback_data, event,
+                    client->read_session ? 0 : client->batch_idx - 1, bytes,
                     NULL);
 }
 
@@ -696,7 +715,9 @@ static void send_get_req(uv_stream_t* stream) {
   nasfs_client_t* client = stream->data;
   client_transfer_t* transfer = &client->transfer;
   uint8_t req[NASFS_VERSION_GET_SIZE] = {
-      transfer->checkpoint ? NASFS_VERSION_GET_INDEXED : NASFS_VERSION_REQUEST};
+      transfer->metadata_only ? NASFS_VERSION_GET_METADATA
+      : transfer->checkpoint  ? NASFS_VERSION_GET_INDEXED
+                              : NASFS_VERSION_REQUEST};
   memcpy(req + 1, transfer->version.id, sizeof(transfer->version.id));
   memcpy(req + 17, transfer->version.digest, sizeof(transfer->version.digest));
   protocol_store_u64(req + 49, transfer->start);
@@ -1377,6 +1398,8 @@ static void close_ecc(client_transfer_t* transfer) {
   clear_repair(transfer);
   if (transfer->index_file) fclose(transfer->index_file);
   transfer->index_file = NULL;
+  free(transfer->memory_index);
+  transfer->memory_index = NULL;
   for (size_t i = 0; i < NASFS_ECC_MAX_PARITY; i++) {
     free(transfer->parity[i]);
     transfer->parity[i] = NULL;
@@ -1385,6 +1408,14 @@ static void close_ecc(client_transfer_t* transfer) {
 
 static int load_index_row(client_transfer_t* transfer, uint64_t seq,
                           uint8_t row[NASFS_BLOCK_META_SIZE]) {
+  if (transfer->memory_index) {
+    if (seq < transfer->index_first || seq >= transfer->index_end) return -1;
+    memcpy(row,
+           transfer->memory_index +
+               (seq - transfer->index_first) * NASFS_BLOCK_META_SIZE,
+           NASFS_BLOCK_META_SIZE);
+    return 0;
+  }
   if (!transfer->index_file ||
       fseeko(transfer->index_file, (off_t)(seq * NASFS_BLOCK_META_SIZE),
              SEEK_SET) != 0)
@@ -1449,6 +1480,26 @@ static int receive_repair_row(client_transfer_t* transfer,
   return 0;
 }
 
+/* ECC may request companion rows for the groups touched by this range. */
+static int allocate_memory_index(client_transfer_t* transfer) {
+  if (transfer->first == transfer->end || transfer->header.ecc == NASFS_ECC_OFF)
+    return 0;
+  unsigned data, parity;
+  uint64_t first, last;
+  if (nasfs_version_group(&transfer->header, transfer->first, &first, &data,
+                          &parity) < 0 ||
+      nasfs_version_group(&transfer->header, transfer->end - 1, &last, &data,
+                          &parity) < 0)
+    return -1;
+  transfer->index_first = nasfs_version_data_sequence(&transfer->header, first);
+  transfer->index_end =
+      nasfs_version_data_sequence(&transfer->header, last) + data + parity;
+  uint64_t rows = transfer->index_end - transfer->index_first;
+  if (rows > SIZE_MAX / NASFS_BLOCK_META_SIZE) return -1;
+  transfer->memory_index = malloc((size_t)rows * NASFS_BLOCK_META_SIZE);
+  return transfer->memory_index ? 0 : -1;
+}
+
 static int begin_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
   client_transfer_t* transfer = &client->transfer;
   nasfs_version_header_t* header = &transfer->header;
@@ -1488,7 +1539,7 @@ static int begin_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
       nasfs_version_record_count(header) &&
       (transfer->start != 0 || transfer->length != header->size ||
        header->ecc != NASFS_ECC_OFF || transfer->checkpoint);
-  if (transfer->partial &&
+  if (!client->read_session && transfer->partial &&
       (header->ecc != NASFS_ECC_OFF || transfer->checkpoint)) {
     transfer->index_file = tmpfile();
     if (!transfer->index_file) return -1;
@@ -1501,7 +1552,14 @@ static int begin_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
                                     client->master_key, header->salt) != 0) {
     client_message(client, NASFS_CLIENT_ERROR,
                    "Cannot open NASLUKS owner slot\n");
+    if (client->read_session) client->read_status = NASFS_CLIENT_READ_ACCESS;
     return -1;
+  }
+  if (transfer->metadata_only) return 0;
+  if (client->read_session) {
+    if (allocate_memory_index(transfer) < 0) return -1;
+    transfer->memory_ready = 1;
+    return 0;
   }
   if (prepare_download_journal(client, frame) < 0) {
     client_message(client, NASFS_CLIENT_ERROR,
@@ -1522,7 +1580,7 @@ static int read_index_row(client_transfer_t* transfer,
                           nasfs_block_meta_t* meta) {
   int64_t offset;
   uint32_t length;
-  return transfer->local_fd < 0 ||
+  return (transfer->local_fd < 0 && !transfer->memory_ready) ||
                  nasfs_version_record(&transfer->header, sequence, &offset,
                                       &length) < 0 ||
                  protocol_decode_block_meta(frame->payload, frame->payload_len,
@@ -1542,6 +1600,11 @@ static int receive_index(client_transfer_t* transfer,
       fwrite(frame->payload, 1, NASFS_BLOCK_META_SIZE, transfer->index_file) !=
           NASFS_BLOCK_META_SIZE)
     return -1;
+  if (transfer->memory_index && meta.seq_num >= transfer->index_first &&
+      meta.seq_num < transfer->index_end)
+    memcpy(transfer->memory_index +
+               (meta.seq_num - transfer->index_first) * NASFS_BLOCK_META_SIZE,
+           frame->payload, NASFS_BLOCK_META_SIZE);
   uint64_t first =
       nasfs_version_data_sequence(&transfer->header, transfer->first);
   uint64_t end = nasfs_version_data_sequence(&transfer->header, transfer->end);
@@ -1570,7 +1633,7 @@ static int receive_block_meta(client_transfer_t* transfer,
       (transfer->partial && !transfer->index_verified) ||
       read_index_row(transfer, frame, sequence, &transfer->expected) < 0)
     return -1;
-  if (transfer->index_file) {
+  if (transfer->index_file || transfer->memory_index) {
     uint8_t trusted[NASFS_BLOCK_META_SIZE];
     if (load_index_row(transfer, sequence, trusted) < 0 ||
         sodium_memcmp(trusted, frame->payload, sizeof(trusted)) != 0)
@@ -1609,11 +1672,17 @@ static int store_verified_block(uv_stream_t* stream, const nasfs_frame_t* frame,
       transfer->checkpoint ? transfer->header.size : transfer->length;
   uint64_t remaining = output_size - transfer->file_offset;
   if (length > remaining) length = remaining;
-  uv_buf_t buffer = uv_buf_init((char*)data + trim, length);
-  uv_fs_t req;
-  rc = uv_fs_write(client->loop, &req, transfer->local_fd, &buffer, 1,
-                   (int64_t)transfer->file_offset, NULL);
-  uv_fs_req_cleanup(&req);
+  if (transfer->memory_ready) {
+    memcpy(transfer->output_buffer + transfer->file_offset, data + trim,
+           length);
+    rc = (int)length;
+  } else {
+    uv_buf_t buffer = uv_buf_init((char*)data + trim, length);
+    uv_fs_t req;
+    rc = uv_fs_write(client->loop, &req, transfer->local_fd, &buffer, 1,
+                     (int64_t)transfer->file_offset, NULL);
+    uv_fs_req_cleanup(&req);
+  }
   sodium_memzero(data, plain_len);
   free(data);
   if (rc < 0 || (size_t)rc != length) {
@@ -1745,8 +1814,11 @@ static int complete_repair(uv_stream_t* stream, const nasfs_frame_t* done) {
 
 static int verify_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
   client_transfer_t* transfer = &client->transfer;
-  if (transfer->local_fd < 0 || frame->payload_len != 0 ||
-      transfer->has_pending_block_meta || transfer->sequence != transfer->end ||
+  if (transfer->metadata_only)
+    return !transfer->get_ack_pending && frame->payload_len == 0 ? 0 : -1;
+  if ((transfer->local_fd < 0 && !transfer->memory_ready) ||
+      frame->payload_len != 0 || transfer->has_pending_block_meta ||
+      transfer->sequence != transfer->end ||
       transfer->file_offset !=
           (transfer->checkpoint ? transfer->header.size : transfer->length) ||
       (transfer->partial && !transfer->index_verified))
@@ -1759,7 +1831,7 @@ static int verify_download(nasfs_client_t* client, const nasfs_frame_t* frame) {
     return -1;
   }
   if (transfer->resume_fd >= 0 && fsync(transfer->resume_fd) < 0) return -1;
-  return publish_download(client);
+  return client->read_session ? 0 : publish_download(client);
 }
 
 static void prepare_disconnected_upload(uv_handle_t* handle) {
@@ -1796,13 +1868,14 @@ static void start_resolved_operation(uv_stream_t* stream,
     return;
   }
   transfer->resolve_pending = 0;
-  nasfs_client_result_t* result = &client->results[client->batch_idx - 1];
+  nasfs_client_result_t* result =
+      client->read_session ? NULL : &client->results[client->batch_idx - 1];
   if (frame->payload_len == 48) {
     memcpy(transfer->version.id, frame->payload, sizeof(transfer->version.id));
     memcpy(transfer->version.digest, frame->payload + 16,
            sizeof(transfer->version.digest));
   }
-  if (transfer->current_op == NASFS_CLIENT_PUT) {
+  if (result && transfer->current_op == NASFS_CLIENT_PUT) {
     if (transfer->batch_upload_exclusive && frame->payload_len != 0) {
       result->outcome = NASFS_CLIENT_CONFLICT;
       client_message(client, NASFS_CLIENT_ERROR,
@@ -1828,13 +1901,18 @@ static void start_resolved_operation(uv_stream_t* stream,
     return;
   }
   if (frame->payload_len == 0) {
+    if (!result) {
+      client->read_status = NASFS_CLIENT_READ_NOT_FOUND;
+      client->read_pending = 0;
+      return;
+    }
     result->outcome = NASFS_CLIENT_NOT_FOUND;
     client_message(client, NASFS_CLIENT_ERROR,
                    "Server error: version unavailable\n");
     close_connection((uv_handle_t*)stream);
     return;
   }
-  if (transfer->current_op == NASFS_CLIENT_RESOLVE) {
+  if (result && transfer->current_op == NASFS_CLIENT_RESOLVE) {
     result->outcome = NASFS_CLIENT_RESOLVED;
     result->version = transfer->version;
     report_event(client, NASFS_CLIENT_COMPLETED, 0);
@@ -1846,10 +1924,24 @@ static void start_resolved_operation(uv_stream_t* stream,
                     32) != 0) {
     client_message(client, NASFS_CLIENT_ERROR,
                    "Unexpected file manifest version\n");
+    if (client->read_session) {
+      client->read_status = NASFS_CLIENT_READ_VERIFICATION;
+      client->read_pending = 0;
+      return;
+    }
     close_connection((uv_handle_t*)stream);
     return;
   }
   send_get_req(stream);
+}
+
+static void reset_transfer(client_transfer_t* transfer) {
+  sodium_memzero(transfer, sizeof(*transfer));
+  transfer->local_fd = -1;
+  transfer->resume_fd = -1;
+  transfer->download_directory = -1;
+  transfer->download_checkpoint_directory = -1;
+  transfer->download_staging = -1;
 }
 
 /* Reset per-file transfer state and start the next queued operation. */
@@ -1862,12 +1954,7 @@ static void start_next_operation(uv_stream_t* stream) {
   }
   close_ecc(transfer);
   if (transfer->resume_fd >= 0) close(transfer->resume_fd);
-  sodium_memzero(transfer, sizeof(*transfer));
-  transfer->local_fd = -1;
-  transfer->resume_fd = -1;
-  transfer->download_directory = -1;
-  transfer->download_checkpoint_directory = -1;
-  transfer->download_staging = -1;
+  reset_transfer(transfer);
 
   if (client->batch_idx >= client->batch_count) {
     client->client_finished = 1;
@@ -1969,6 +2056,7 @@ static void on_client_signal(uv_signal_t* watcher, int signum) {
   client_message(client, NASFS_CLIENT_ERROR,
                  "Transfer interrupted by signal %d\n", signum);
   client->client_exit_code = 128 + signum;
+  if (client->read_session) client->read_status = NASFS_CLIENT_READ_CANCELLED;
   if (client->batch_idx)
     client->results[client->batch_idx - 1].outcome = NASFS_CLIENT_CANCELLED;
   close_connection(watcher->data);
@@ -1978,6 +2066,7 @@ static void on_client_timeout(uv_timer_t* timer) {
   nasfs_client_t* client = ((uv_handle_t*)timer->data)->data;
   if (client->options->should_cancel &&
       client->options->should_cancel(client->options->callback_data)) {
+    if (client->read_session) client->read_status = NASFS_CLIENT_READ_CANCELLED;
     if (client->batch_idx)
       client->results[client->batch_idx - 1].outcome = NASFS_CLIENT_CANCELLED;
     close_connection(timer->data);
@@ -2269,6 +2358,18 @@ static void do_put_read_chunk(uv_stream_t* stream) {
   client->local_read_pending = 1;
 }
 
+static void fail_read(uv_stream_t* stream) {
+  nasfs_client_t* client = stream->data;
+  if (client->read_session && client->read_status == NASFS_CLIENT_READ_FAILED)
+    client->read_status = NASFS_CLIENT_READ_VERIFICATION;
+  close_connection((uv_handle_t*)stream);
+}
+
+static int error_is(const nasfs_frame_t* frame, const char* message) {
+  size_t len = strlen(message);
+  return frame->payload_len == len && memcmp(frame->payload, message, len) == 0;
+}
+
 static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
   nasfs_client_t* client = stream->data;
   client_transfer_t* transfer = &client->transfer;
@@ -2303,6 +2404,8 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
                                             client->trusted_server_key) != 0) {
               client_message(client, NASFS_CLIENT_ERROR,
                              "Server identity verification failed\n");
+              if (client->read_session)
+                client->read_status = NASFS_CLIENT_READ_ACCESS;
               close_connection((uv_handle_t*)stream);
               return;
             }
@@ -2463,6 +2566,13 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
             return;
           }
 
+          if (client->read_session && client->auth_state == AUTH_COMPLETE &&
+              !client->read_pending) {
+            free(decrypted_payload);
+            close_connection((uv_handle_t*)stream);
+            return;
+          }
+
           switch (plain_frame.type) {
             case NASFS_CMD_PAKE_RESPONSE:
               if (client->auth_state != AUTH_WAIT_PAKE ||
@@ -2486,7 +2596,7 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
               if (client->resume_after_auth) {
                 client->resume_after_auth = 0;
                 send_resume_request(stream);
-              } else {
+              } else if (!client->read_session) {
                 start_next_operation(stream);
               }
               break;
@@ -2566,38 +2676,42 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
               break;
             }
             case NASFS_CMD_GET_ACK:
-              if (begin_download(client, &plain_frame) < 0)
-                close_connection((uv_handle_t*)stream);
+              if (begin_download(client, &plain_frame) < 0) fail_read(stream);
               break;
             case NASFS_CMD_GET_INDEX:
               if (receive_index(transfer, &plain_frame) < 0) {
                 client_message(client, NASFS_CLIENT_ERROR,
                                "File manifest index mismatch\n");
-                close_connection((uv_handle_t*)stream);
+                fail_read(stream);
               } else if (transfer->index_verified && transfer->resume_blocks &&
                          replay_download_prefix(stream) < 0) {
-                close_connection((uv_handle_t*)stream);
+                fail_read(stream);
               }
               break;
             case NASFS_CMD_GET_BLOCK_META:
               if (receive_block_meta(transfer, &plain_frame) < 0)
-                close_connection((uv_handle_t*)stream);
+                fail_read(stream);
               break;
             case NASFS_CMD_GET_DATA:
-              if (receive_block(stream, &plain_frame) < 0)
-                close_connection((uv_handle_t*)stream);
+              if (receive_block(stream, &plain_frame) < 0) fail_read(stream);
               break;
             case NASFS_CMD_GET_REPAIR_DATA:
               if (receive_repair_row(transfer, &plain_frame) < 0)
-                close_connection((uv_handle_t*)stream);
+                fail_read(stream);
               break;
             case NASFS_CMD_GET_REPAIR_DONE:
-              if (complete_repair(stream, &plain_frame) < 0)
-                close_connection((uv_handle_t*)stream);
+              if (complete_repair(stream, &plain_frame) < 0) fail_read(stream);
               break;
             case NASFS_CMD_GET_DONE:
               if (verify_download(client, &plain_frame) < 0) {
-                close_connection((uv_handle_t*)stream);
+                fail_read(stream);
+                break;
+              }
+              if (client->read_session) {
+                client->read_status = NASFS_CLIENT_READ_OK;
+                client->read_pending = 0;
+                report_event(client, NASFS_CLIENT_COMPLETED,
+                             transfer->file_offset);
                 break;
               }
               client->results[client->batch_idx - 1].outcome =
@@ -2609,6 +2723,16 @@ static void on_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
               start_next_operation(stream);
               break;
             case NASFS_CMD_ERROR:
+              if (client->read_session && transfer->get_ack_pending &&
+                  error_is(&plain_frame, "Version unavailable")) {
+                transfer->get_ack_pending = 0;
+                client->read_status = NASFS_CLIENT_READ_NOT_FOUND;
+                client->read_pending = 0;
+                break;
+              }
+              if (client->read_session &&
+                  error_is(&plain_frame, "Authentication failed"))
+                client->read_status = NASFS_CLIENT_READ_ACCESS;
               if (transfer->current_op == NASFS_CLIENT_PUT &&
                   transfer->put_ack_pending)
                 client->results[client->batch_idx - 1].outcome =
@@ -2711,17 +2835,10 @@ static void connect_to_server(nasfs_client_t* client) {
   }
 }
 
-int nasfs_client_run(const nasfs_client_options_t* options,
-                     const nasfs_client_request_t* requests,
-                     nasfs_client_result_t* output, size_t count) {
-  if (!output || !count || count > NASFS_MAX_BATCH) return 1;
-  memset(output, 0, count * sizeof(*output));
-  if (!options || !requests) return 1;
-  nasfs_client_operation_t operation = requests[0].operation;
-  int is_upload = operation == NASFS_CLIENT_PUT;
-  int transferring = is_upload || operation == NASFS_CLIENT_GET;
-  if (operation < NASFS_CLIENT_PUT || operation > NASFS_CLIENT_COLLECT ||
-      !options->ip || options->port < 1 || options->port > 65535 ||
+static int valid_client_options(const nasfs_client_options_t* options,
+                                int transferring) {
+  if (!options) return 0;
+  if (!options->ip || options->port < 1 || options->port > 65535 ||
       !options->kex_algorithms || !options->cipher_algorithms ||
       !options->auth_method || !options->auth_user ||
       (transferring &&
@@ -2731,47 +2848,35 @@ int nasfs_client_run(const nasfs_client_options_t* options,
     if (options->notify)
       options->notify(options->callback_data, NASFS_CLIENT_ERROR, 0, 0,
                       "Invalid NASFS client options\n");
-    return 1;
+    return 0;
   }
-  for (size_t i = 0; i < count; i++) {
-    const nasfs_client_request_t* op = &requests[i];
-    if (op->operation != operation || (transferring && !op->local_path) ||
-        (op->checkpoint && operation != NASFS_CLIENT_PUT &&
-         (operation != NASFS_CLIENT_GET || !op->version || op->offset != 0 ||
-          op->length != UINT64_MAX ||
-          strcmp(op->checkpoint, op->local_path) == 0)) ||
-        ((operation != NASFS_CLIENT_COLLECT && !op->version) &&
-         (!op->remote_name || !*op->remote_name ||
-          strlen(op->remote_name) > 255)) ||
-        (op->version && operation != NASFS_CLIENT_GET) ||
-        (op->version && options->expected_digest &&
-         sodium_memcmp(op->version->digest, options->expected_digest, 32) != 0))
-      return 1;
-  }
+  return 1;
+}
+
+static nasfs_client_t* allocate_client(const nasfs_client_options_t* options) {
   void* memory;
   if (posix_memalign(&memory, _Alignof(nasfs_client_t),
                      sizeof(nasfs_client_t)) != 0)
-    return 1;
+    return NULL;
   nasfs_client_t* client = memory;
   memset(client, 0, sizeof(*client));
-  client_transfer_t* transfer = &client->transfer;
   client->options = options;
-  client->batch_queue = requests;
-  client->batch_count = count;
-  client->results = output;
-  transfer->local_fd = -1;
-  transfer->resume_fd = -1;
-  transfer->download_directory = -1;
-  transfer->download_checkpoint_directory = -1;
-  transfer->download_staging = -1;
-  int return_code = 1;
+  reset_transfer(&client->transfer);
+  return client;
+}
+
+static int prepare_credentials(nasfs_client_t* client,
+                               nasfs_client_operation_t operation) {
+  const nasfs_client_options_t* options = client->options;
+  int is_upload = operation == NASFS_CLIENT_PUT;
+  int transferring = is_upload || operation == NASFS_CLIENT_GET;
   if (transferring) {
     uint8_t master_salt[crypto_pwhash_SALTBYTES];
     if (load_master_salt(client, master_salt, is_upload) < 0) {
       client_message(client, NASFS_CLIENT_ERROR,
                      "Cannot load or save ~/.nasfs/master.salt: %s\n",
                      strerror(errno));
-      goto cleanup;
+      return -1;
     }
     if (crypto_engine_derive_key(
             NASFS_KDF_ARGON2ID, options->encryption_password,
@@ -2780,7 +2885,7 @@ int nasfs_client_run(const nasfs_client_options_t* options,
             sizeof(client->master_key)) != 0) {
       client_message(client, NASFS_CLIENT_ERROR,
                      "Failed to derive master key\n");
-      goto cleanup;
+      return -1;
     }
   }
 
@@ -2789,14 +2894,14 @@ int nasfs_client_run(const nasfs_client_options_t* options,
     client_message(client, NASFS_CLIENT_ERROR,
                    "Invalid NASFS_AUTH_METHOD: %s\n",
                    client->options->auth_method);
-    goto cleanup;
+    return -1;
   }
   if (!*options->auth_user ||
       (nasfs_auth_requires_password(options->auth_method) &&
        strlen(options->auth_user) > NASFS_AUTH_USERNAME_MAX)) {
     client_message(client, NASFS_CLIENT_ERROR,
                    "Invalid NASFS_AUTH_USER for the selected method\n");
-    goto cleanup;
+    return -1;
   }
   if (nasfs_auth_requires_password(client->options->auth_method) &&
       (!client->options->auth_password ||
@@ -2805,7 +2910,7 @@ int nasfs_client_run(const nasfs_client_options_t* options,
         client, NASFS_CLIENT_ERROR,
         "NASFS_AUTH_PASSWORD required for the selected authentication "
         "method\n");
-    goto cleanup;
+    return -1;
   }
 
   if (transferring && client->options->auth_password &&
@@ -2814,43 +2919,48 @@ int nasfs_client_run(const nasfs_client_options_t* options,
     client_message(
         client, NASFS_CLIENT_ERROR,
         "File encryption password must differ from the login password\n");
-    goto cleanup;
+    return -1;
   }
   if (is_upload) {
     uint8_t seed[crypto_sign_SEEDBYTES];
     if (nasfs_handshake_read_key(options->author_key, seed, 1) < 0) {
       client_message(client, NASFS_CLIENT_ERROR,
                      "Expected a private NASFS_AUTHOR_SIGNING_SEED file\n");
-      goto cleanup;
+      return -1;
     }
     int result = crypto_sign_seed_keypair(client->author_public,
                                           client->author_secret, seed);
     sodium_memzero(seed, sizeof(seed));
-    if (result != 0) goto cleanup;
+    if (result != 0) return -1;
   } else if (transferring) {
     if (nasfs_handshake_read_key(options->author_key, client->author_public,
                                  0) < 0) {
       client_message(client, NASFS_CLIENT_ERROR,
                      "Expected a trusted NASFS_AUTHOR_PUBLIC_KEY file\n");
-      goto cleanup;
+      return -1;
     }
   }
 
-  uv_loop_t event_loop;
-  int rc = uv_loop_init(&event_loop);
-  if (rc < 0) goto cleanup;
-  client->loop = &event_loop;
+  return 0;
+}
+
+static int open_client_connection(nasfs_client_t* client) {
+  const nasfs_client_options_t* options = client->options;
+  int rc = uv_loop_init(&client->event_loop);
+  if (rc < 0) return -1;
+  client->loop = &client->event_loop;
   client->socket = &client->sockets[0];
   rc = uv_tcp_init(client->loop, client->socket);
   if (rc < 0) {
     client_message(client, NASFS_CLIENT_ERROR,
                    "TCP initialization failed: %s\n", uv_strerror(rc));
     uv_loop_close(client->loop);
-    goto cleanup;
+    client->loop = NULL;
+    return -1;
   }
 
   client->socket->data = client;
-  if (options->watch_signals) {
+  if (!client->read_session && options->watch_signals) {
     rc = uv_signal_init(client->loop, &client->interrupt_watcher);
     if (rc == 0) {
       client->interrupt_watcher.data = client->socket;
@@ -2873,8 +2983,10 @@ int nasfs_client_run(const nasfs_client_options_t* options,
 
   if (rc == 0)
     rc = uv_ip4_addr(options->ip, options->port, &client->destination);
-  if (rc == 0 && load_server_key(client, &client->destination) < 0)
+  if (rc == 0 && load_server_key(client, &client->destination) < 0) {
+    if (client->read_session) client->read_status = NASFS_CLIENT_READ_ACCESS;
     rc = UV_EACCES;
+  }
   if (rc < 0) {
     client_message(client, NASFS_CLIENT_ERROR, "Connection setup failed: %s\n",
                    uv_strerror(rc));
@@ -2883,21 +2995,213 @@ int nasfs_client_run(const nasfs_client_options_t* options,
     connect_to_server(client);
   }
 
+  return 0;
+}
+
+static void drain_client_loop(nasfs_client_t* client) {
   /* An accepted fs request may outlive TCP close and still reference socket. */
   uv_run(client->loop, UV_RUN_DEFAULT);
-  rc = uv_loop_close(client->loop);
+  int rc = uv_loop_close(client->loop);
   if (rc < 0) {
     client_message(client, NASFS_CLIENT_ERROR, "Event loop close failed: %s\n",
                    uv_strerror(rc));
     client->client_exit_code = 1;
   }
-  return_code = client->client_exit_code;
-cleanup:
+}
+
+static void free_client(nasfs_client_t* client) {
   free(client->client_recv_buffer);
   if (client->shared_secret) sodium_free(client->shared_secret);
   free(client->negotiated_kex_algorithm);
   free(client->negotiated_cipher_algorithm);
   sodium_memzero(client, sizeof(*client));
   free(client);
-  return return_code;
+}
+
+int nasfs_client_run(const nasfs_client_options_t* options,
+                     const nasfs_client_request_t* requests,
+                     nasfs_client_result_t* output, size_t count) {
+  if (!output || !count || count > NASFS_MAX_BATCH) return 1;
+  memset(output, 0, count * sizeof(*output));
+  if (!options || !requests) return 1;
+  nasfs_client_operation_t operation = requests[0].operation;
+  int is_upload = operation == NASFS_CLIENT_PUT;
+  int transferring = is_upload || operation == NASFS_CLIENT_GET;
+  if (operation < NASFS_CLIENT_PUT || operation > NASFS_CLIENT_COLLECT ||
+      !valid_client_options(options, transferring))
+    return 1;
+  for (size_t i = 0; i < count; i++) {
+    const nasfs_client_request_t* op = &requests[i];
+    if (op->operation != operation || (transferring && !op->local_path) ||
+        (op->checkpoint && operation != NASFS_CLIENT_PUT &&
+         (operation != NASFS_CLIENT_GET || !op->version || op->offset != 0 ||
+          op->length != UINT64_MAX ||
+          strcmp(op->checkpoint, op->local_path) == 0)) ||
+        ((operation != NASFS_CLIENT_COLLECT && !op->version) &&
+         (!op->remote_name || !*op->remote_name ||
+          strlen(op->remote_name) > 255)) ||
+        (op->version && operation != NASFS_CLIENT_GET) ||
+        (op->version && options->expected_digest &&
+         sodium_memcmp(op->version->digest, options->expected_digest, 32) != 0))
+      return 1;
+  }
+  nasfs_client_t* client = allocate_client(options);
+  if (!client) return 1;
+  client->batch_queue = requests;
+  client->batch_count = count;
+  client->results = output;
+  int result = 1;
+  if (prepare_credentials(client, operation) == 0 &&
+      open_client_connection(client) == 0) {
+    drain_client_loop(client);
+    result = client->client_exit_code;
+  }
+  free_client(client);
+  return result;
+}
+
+nasfs_client_read_status_t nasfs_client_session_open(
+    const nasfs_client_options_t* options, nasfs_client_session_t** session) {
+  if (!session) return NASFS_CLIENT_READ_FAILED;
+  *session = NULL;
+  if (!valid_client_options(options, 1)) return NASFS_CLIENT_READ_FAILED;
+  nasfs_client_t* client = allocate_client(options);
+  if (!client) return NASFS_CLIENT_READ_FAILED;
+  client->read_session = 1;
+  client->read_status = NASFS_CLIENT_READ_FAILED;
+  if (prepare_credentials(client, NASFS_CLIENT_GET) == 0 &&
+      open_client_connection(client) == 0) {
+    while (client->auth_state != AUTH_COMPLETE &&
+           !uv_is_closing((uv_handle_t*)client->socket))
+      uv_run(client->loop, UV_RUN_ONCE);
+    if (!uv_is_closing((uv_handle_t*)client->socket)) {
+      *session = client;
+      return NASFS_CLIENT_READ_OK;
+    }
+  }
+  nasfs_client_read_status_t result = client->read_status;
+  nasfs_client_session_close(client);
+  return result;
+}
+
+static nasfs_client_read_status_t read_session_status(nasfs_client_t* client) {
+  if (!client || client->read_pending ||
+      uv_is_closing((uv_handle_t*)client->socket))
+    return NASFS_CLIENT_READ_FAILED;
+  if (client->options->should_cancel &&
+      client->options->should_cancel(client->options->callback_data))
+    return NASFS_CLIENT_READ_CANCELLED;
+  return NASFS_CLIENT_READ_OK;
+}
+
+static void begin_session_read(nasfs_client_t* client) {
+  reset_transfer(&client->transfer);
+  client->transfer.current_op = NASFS_CLIENT_GET;
+  client->read_status = NASFS_CLIENT_READ_FAILED;
+  client->read_pending = 1;
+  report_event(client, NASFS_CLIENT_STARTED, 0);
+}
+
+static nasfs_client_read_status_t await_session_read(nasfs_client_t* client) {
+  while (client->read_pending && !uv_is_closing((uv_handle_t*)client->socket))
+    uv_run(client->loop, UV_RUN_ONCE);
+  client->read_pending = 0;
+  close_ecc(&client->transfer);
+  client->transfer.output_buffer = NULL;
+  return client->read_status;
+}
+
+nasfs_client_read_status_t nasfs_client_file_open(
+    nasfs_client_session_t* session, const char* name,
+    nasfs_client_file_t** file) {
+  if (!file) return NASFS_CLIENT_READ_FAILED;
+  *file = NULL;
+  if (!name || !*name || strlen(name) > 255) return NASFS_CLIENT_READ_FAILED;
+  nasfs_client_read_status_t status = read_session_status(session);
+  if (status != NASFS_CLIENT_READ_OK) return status;
+
+  nasfs_client_file_t* handle = malloc(sizeof(*handle));
+  if (!handle) return NASFS_CLIENT_READ_FAILED;
+  begin_session_read(session);
+  session->transfer.resolve_pending = 1;
+  session->transfer.metadata_only = 1;
+  send_command((uv_stream_t*)session->socket, NASFS_CMD_RESOLVE,
+               (const uint8_t*)name, strlen(name) + 1, 1);
+  status = await_session_read(session);
+  if (status != NASFS_CLIENT_READ_OK) {
+    free(handle);
+    return status;
+  }
+
+  const client_transfer_t* transfer = &session->transfer;
+  handle->info = (nasfs_client_read_info_t){
+      .version = transfer->version,
+      .size = transfer->header.size,
+      .block_size = transfer->header.block_size,
+      .cipher = transfer->header.cipher,
+      .hash = transfer->header.hash,
+      .ecc = transfer->header.ecc,
+  };
+  handle->session = session;
+  handle->next = session->open_files;
+  session->open_files = handle;
+  *file = handle;
+  return NASFS_CLIENT_READ_OK;
+}
+
+void nasfs_client_file_info(const nasfs_client_file_t* file,
+                            nasfs_client_read_info_t* info) {
+  if (file && info) *info = file->info;
+}
+
+nasfs_client_read_status_t nasfs_client_file_read(nasfs_client_file_t* file,
+                                                  uint64_t offset, void* buffer,
+                                                  size_t length,
+                                                  size_t* read_bytes) {
+  if (!read_bytes) return NASFS_CLIENT_READ_FAILED;
+  *read_bytes = 0;
+  if (!file || (!buffer && length)) return NASFS_CLIENT_READ_FAILED;
+  nasfs_client_t* client = file->session;
+  nasfs_client_read_status_t status = read_session_status(client);
+  if (status != NASFS_CLIENT_READ_OK) return status;
+
+  if (offset >= file->info.size || !length) return NASFS_CLIENT_READ_OK;
+  uint64_t available = file->info.size - offset;
+  if (length > available) length = (size_t)available;
+  uint8_t* temporary = malloc(length);
+  if (!temporary) return NASFS_CLIENT_READ_FAILED;
+
+  begin_session_read(client);
+  client->transfer.version = file->info.version;
+  client->transfer.start = offset;
+  client->transfer.length = length;
+  client->transfer.output_buffer = temporary;
+  send_get_req((uv_stream_t*)client->socket);
+  status = await_session_read(client);
+  if (status == NASFS_CLIENT_READ_OK) {
+    memcpy(buffer, temporary, length);
+    *read_bytes = length;
+  }
+  sodium_memzero(temporary, length);
+  free(temporary);
+  return status;
+}
+
+void nasfs_client_file_close(nasfs_client_file_t* file) {
+  if (!file) return;
+  nasfs_client_file_t** link = &file->session->open_files;
+  while (*link != file) link = &(*link)->next;
+  *link = file->next;
+  free(file);
+}
+
+void nasfs_client_session_close(nasfs_client_session_t* session) {
+  if (!session) return;
+  if (session->loop) {
+    session->client_finished = 1;
+    close_connection((uv_handle_t*)session->socket);
+    drain_client_loop(session);
+  }
+  while (session->open_files) nasfs_client_file_close(session->open_files);
+  free_client(session);
 }
