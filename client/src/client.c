@@ -722,8 +722,8 @@ static void send_get_req(uv_stream_t* stream) {
   client_transfer_t* transfer = &client->transfer;
   uint8_t req[NASFS_VERSION_GET_SIZE] = {
       transfer->metadata_only ? NASFS_VERSION_GET_METADATA
-      : transfer->checkpoint ? NASFS_VERSION_GET_INDEXED
-                             : NASFS_VERSION_REQUEST};
+      : transfer->checkpoint  ? NASFS_VERSION_GET_INDEXED
+                              : NASFS_VERSION_REQUEST};
   memcpy(req + 1, transfer->version.id, sizeof(transfer->version.id));
   memcpy(req + 17, transfer->version.digest, sizeof(transfer->version.digest));
   protocol_store_u64(req + 49, transfer->start);

@@ -559,10 +559,11 @@ static void start_get(client_session_t* session, const open_request_t* work) {
   files->waiting_ack = 0;
   files->repairing = 0;
   files->repair_sent = 0;
-  files->send_index = files->get_mode != NASFS_VERSION_GET_METADATA &&
-                      nasfs_version_record_count(&header) &&
-                      (files->get_mode == NASFS_VERSION_GET_INDEXED || start != 0 ||
-                       length != header.size || header.ecc != NASFS_ECC_OFF);
+  files->send_index =
+      files->get_mode != NASFS_VERSION_GET_METADATA &&
+      nasfs_version_record_count(&header) &&
+      (files->get_mode == NASFS_VERSION_GET_INDEXED || start != 0 ||
+       length != header.size || header.ecc != NASFS_ECC_OFF);
   files->sequence = files->send_index ? 0 : files->first;
   session->state = SESSION_STATE_SENDING_FILE;
   session_send_frame(session, NASFS_CMD_GET_ACK, work->bytes,
