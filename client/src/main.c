@@ -278,7 +278,8 @@ static int read_ranges(const nasfs_client_options_t* options, int argc,
                        char** argv) {
   cli_range_t ranges[NASFS_MAX_BATCH];
   if (argc < 5 || (argc - 3) % 2 || (argc - 3) / 2 > NASFS_MAX_BATCH) {
-    fprintf(stderr, "Usage: %s read <name> <offset> <length> [<offset> <length> ...]\n",
+    fprintf(stderr,
+            "Usage: %s read <name> <offset> <length> [<offset> <length> ...]\n",
             argv[0]);
     return 1;
   }
@@ -293,7 +294,8 @@ static int read_ranges(const nasfs_client_options_t* options, int argc,
 
   nasfs_client_session_t* session = NULL;
   nasfs_client_file_t* file = NULL;
-  nasfs_client_read_status_t status = nasfs_client_session_open(options, &session);
+  nasfs_client_read_status_t status =
+      nasfs_client_session_open(options, &session);
   if (status == NASFS_CLIENT_READ_OK)
     status = nasfs_client_file_open(session, argv[2], &file);
   if (status != NASFS_CLIENT_READ_OK) goto done;
@@ -307,11 +309,13 @@ static int read_ranges(const nasfs_client_options_t* options, int argc,
     if (offset >= info.size) continue;
     if (remaining > info.size - offset) remaining = info.size - offset;
     while (remaining) {
-      size_t length = remaining < sizeof(bytes) ? (size_t)remaining : sizeof(bytes);
+      size_t length =
+          remaining < sizeof(bytes) ? (size_t)remaining : sizeof(bytes);
       size_t received = 0;
       status = nasfs_client_file_read(file, offset, bytes, length, &received);
       if (status != NASFS_CLIENT_READ_OK) goto done;
-      if (received != length || fwrite(bytes, 1, received, stdout) != received) {
+      if (received != length ||
+          fwrite(bytes, 1, received, stdout) != received) {
         status = NASFS_CLIENT_READ_FAILED;
         goto done;
       }
@@ -433,9 +437,9 @@ int main(int argc, char** argv) {
   int is_upload = strcmp(argv[1], "put") == 0 || strcmp(argv[1], "mput") == 0 ||
                   strcmp(argv[1], "put-resume") == 0;
   int reading = strcmp(argv[1], "read") == 0;
-  int is_get = reading || strcmp(argv[1], "get") == 0 || strcmp(argv[1], "mget") == 0 ||
-               strcmp(argv[1], "get-version") == 0 ||
-               strcmp(argv[1], "get-resume") == 0;
+  int is_get =
+      reading || strcmp(argv[1], "get") == 0 || strcmp(argv[1], "mget") == 0 ||
+      strcmp(argv[1], "get-version") == 0 || strcmp(argv[1], "get-resume") == 0;
   if (env_block_size && env_block_size[0] != '\0') {
     char* end;
     long bs = strtol(env_block_size, &end, 10);
@@ -462,7 +466,8 @@ int main(int argc, char** argv) {
   uint8_t digest[32];
   const char* expected = getenv("NASFS_EXPECTED_MANIFEST");
   if (is_get && expected) {
-    if ((!reading && argc > 3 && strcmp(argv[1], "mget") == 0) || strlen(expected) != 2 * sizeof(digest) ||
+    if ((!reading && argc > 3 && strcmp(argv[1], "mget") == 0) ||
+        strlen(expected) != 2 * sizeof(digest) ||
         sodium_hex2bin(digest, sizeof(digest), expected, strlen(expected), NULL,
                        NULL, NULL) != 0) {
       fprintf(stderr,
