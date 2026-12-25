@@ -722,8 +722,8 @@ static void send_get_req(uv_stream_t* stream) {
   client_transfer_t* transfer = &client->transfer;
   uint8_t req[NASFS_VERSION_GET_SIZE] = {
       transfer->metadata_only ? NASFS_VERSION_GET_METADATA
-      : transfer->checkpoint ? NASFS_VERSION_GET_INDEXED
-                             : NASFS_VERSION_REQUEST};
+      : transfer->checkpoint  ? NASFS_VERSION_GET_INDEXED
+                              : NASFS_VERSION_REQUEST};
   memcpy(req + 1, transfer->version.id, sizeof(transfer->version.id));
   memcpy(req + 17, transfer->version.digest, sizeof(transfer->version.digest));
   protocol_store_u64(req + 49, transfer->start);
@@ -3214,14 +3214,15 @@ static nasfs_client_read_status_t read_cached_blocks(nasfs_client_file_t* file,
       count = (size_t)(run_end - offset);
       status = fetch_verified_range(file, offset, temporary, count);
       if (status != NASFS_CLIENT_READ_OK) return status;
-      /* Consume the hit that ended the miss run before insertion can evict it. */
+      /* Consume the hit that ended the miss run before insertion can evict it.
+       */
       size_t hit_bytes = 0;
       if (run_end < end) {
         nasfs_read_cache_key_t hit = key;
         hit.block = last_missing + 1;
         block = nasfs_read_cache_lookup(cache, &hit);
-        hit_bytes = end - run_end < block_size ? (size_t)(end - run_end)
-                                               : block_size;
+        hit_bytes =
+            end - run_end < block_size ? (size_t)(end - run_end) : block_size;
         memcpy(temporary + count, block, hit_bytes);
       }
       size_t position = 0;
